@@ -1,5 +1,6 @@
 use bevy::asset::uuid_handle;
 use bevy::camera::Hdr;
+use bevy::ecs::system::SystemParam;
 use bevy::post_process::bloom::Bloom;
 use bevy::post_process::effect_stack::ChromaticAberration;
 use bevy::prelude::*;
@@ -13,10 +14,18 @@ use crate::combat::{DeathEvent, Faction, HitEvent, Projectile};
 use crate::data::palette::Palette;
 use crate::data::tuning;
 use crate::enemies::{AiState, Enemy};
-use crate::game_state::{ActiveRun, run_cleanup};
+use crate::game_state::{ActiveRun, GameState, run_cleanup};
+use crate::hacking::{
+    BreachState, EnemyHackMode, HackFailedEvent, HackSucceededEvent, HackedEnemyState,
+    OverloadDetonatedEvent, Revealed,
+};
 use crate::player::{AimDirection, DashState, Player, PlayerInputState, PostHitGrace};
 use crate::save::SaveData;
 use crate::weapons::WeaponFiredEvent;
+use crate::world::objects::{
+    CameraHackMode, DoorNode, ElectricPanel, EnergyOrb, ExplosiveTank, SecurityCamera, Turret,
+    TurretHackMode,
+};
 use crate::world::{TileKind, TileMap};
 
 const FLOOR_SHADER_HANDLE: Handle<Shader> = uuid_handle!("37c2f140-4b88-4f17-9c12-900110000001");
@@ -48,12 +57,12 @@ fn fragment(in: VertexOutput) -> @location(0) vec4<f32> {
     let line_y = step(0.955, cell.y) + step(cell.y, 0.045);
     let grid = clamp(line_x + line_y, 0.0, 1.0);
 
-    // Subtle data-packet streak sweeping diagonally across the floor grid.
-    let streak = smoothstep(0.92, 1.0, sin((wp.x * 0.015 + wp.y * 0.01) - material.time * 2.4));
-    let pulse = 0.72 + 0.28 * sin(material.time * 1.8) + material.combat_pulse * 0.65;
+    // Subtle data-packet streak sweeping across the floor grid.
+    let streak = smoothstep(0.95, 1.0, sin((wp.x * 0.015 + wp.y * 0.01) - material.time * 2.1));
+    let pulse = 0.65 + 0.25 * sin(material.time * 1.6) + material.combat_pulse * 0.55;
     let rgb = material.base_color.rgb
         + material.line_color.rgb * grid * pulse
-        + vec3<f32>(0.0, 0.35, 0.48) * streak * grid * 0.85;
+        + vec3<f32>(0.0, 0.24, 0.36) * streak * grid * 0.55;
     return vec4<f32>(rgb, 1.0);
 }
 "#;
@@ -105,6 +114,9 @@ pub struct RenderAssetsBank {
     pub barrel_mesh: Handle<Mesh>,
     pub scout_mesh: Handle<Mesh>,
     pub scout_mat: Handle<ColorMaterial>,
+    pub controlled_mat: Handle<ColorMaterial>,
+    pub disrupted_mat: Handle<ColorMaterial>,
+    pub revealed_mat: Handle<ColorMaterial>,
     pub telegraph_mat: Handle<ColorMaterial>,
     pub proj_player_mesh: Handle<Mesh>,
     pub proj_player_mat: Handle<ColorMaterial>,
@@ -115,7 +127,21 @@ pub struct RenderAssetsBank {
     pub wall_mat: Handle<ColorMaterial>,
     pub wall_edge_mesh: Handle<Mesh>,
     pub wall_edge_mat: Handle<ColorMaterial>,
+    pub turret_base_mesh: Handle<Mesh>,
+    pub camera_mesh: Handle<Mesh>,
+    pub door_barrier_mesh: Handle<Mesh>,
+    pub panel_mesh: Handle<Mesh>,
+    pub panel_idle_mat: Handle<ColorMaterial>,
+    pub panel_active_mat: Handle<ColorMaterial>,
+    pub tank_mesh: Handle<Mesh>,
+    pub orb_mesh: Handle<Mesh>,
+    pub violet_mat: Handle<ColorMaterial>,
+    pub door_locked_mat: Handle<ColorMaterial>,
+    pub door_open_mat: Handle<ColorMaterial>,
+    pub dim_mat: Handle<ColorMaterial>,
     pub spark_mesh: Handle<Mesh>,
+    pub beam_seg_mesh: Handle<Mesh>,
+    pub ring_mesh: Handle<Mesh>,
     pub cyan_spark_mat: Handle<ColorMaterial>,
     pub magenta_spark_mat: Handle<ColorMaterial>,
     pub orange_spark_mat: Handle<ColorMaterial>,
@@ -127,9 +153,25 @@ pub struct RenderAssetsBank {
 #[derive(Component)]
 pub struct MapVisualMarker;
 
-/// Marker for player aim indicator child entity.
+/// Marker for background grid when in non-run menus.
 #[derive(Component)]
-pub struct PlayerBarrelMarker;
+pub struct MenuBgGridMarker;
+
+/// Marker for turret directional barrel child entity.
+#[derive(Component)]
+pub struct TurretBarrelMarker;
+
+/// Transient sine-animated hack beam segment or fail ring fading out over time.
+#[derive(Component)]
+pub struct TransientFx {
+    pub age: f32,
+    pub lifetime: f32,
+    pub base_pos: Vec2,
+    pub normal: Vec2,
+    pub phase: f32,
+    pub wave_amp: f32,
+    pub expand_rate: f32,
+}
 
 /// Marker for pooled cosmetic particle entities (§11.2 / §13).
 #[derive(Component)]
@@ -145,6 +187,14 @@ pub struct PooledParticle {
 #[derive(Resource, Default)]
 pub struct ParticlePool {
     pub entities: Vec<Entity>,
+}
+
+/// Marker for world-space Breach Mode range ring & target selector reticle.
+#[derive(Component)]
+pub enum BreachWorldGizmo {
+    RangeRing,
+    SelectRing,
+    CursorArc(usize),
 }
 
 fn setup_camera_and_bank(
@@ -163,8 +213,8 @@ fn setup_camera_and_bank(
         Camera2d,
         Hdr,
         Bloom {
-            intensity: 0.18,
-            low_frequency_boost: 0.45,
+            intensity: 0.16,
+            low_frequency_boost: 0.40,
             ..Bloom::NATURAL
         },
         ChromaticAberration {
@@ -176,23 +226,44 @@ fn setup_camera_and_bank(
 
     let tile_s = tuning::TILE_SIZE;
     let bank = RenderAssetsBank {
-        player_mesh: meshes.add(RegularPolygon::new(15.0, 4)),
+        player_mesh: meshes.add(Triangle2d::new(
+            Vec2::new(17.0, 0.0),
+            Vec2::new(-12.0, 12.0),
+            Vec2::new(-12.0, -12.0),
+        )),
         player_mat: color_mats.add(ColorMaterial::from_color(Palette::CYAN_HDR)),
         player_grace_mat: color_mats.add(ColorMaterial::from_color(Palette::ORANGE_HDR)),
-        barrel_mesh: meshes.add(Rectangle::new(16.0, 5.0)),
+        barrel_mesh: meshes.add(Rectangle::new(14.0, 4.0)),
         scout_mesh: meshes.add(RegularPolygon::new(14.5, 3)),
         scout_mat: color_mats.add(ColorMaterial::from_color(Palette::MAGENTA_HDR)),
+        controlled_mat: color_mats.add(ColorMaterial::from_color(Palette::CYAN_HDR)),
+        disrupted_mat: color_mats.add(ColorMaterial::from_color(Palette::VIOLET_HDR)),
+        revealed_mat: color_mats.add(ColorMaterial::from_color(LinearRgba::new(3.2, 0.5, 2.8, 1.0))),
         telegraph_mat: color_mats.add(ColorMaterial::from_color(Palette::ORANGE_HDR)),
         proj_player_mesh: meshes.add(RegularPolygon::new(6.0, 4)),
         proj_player_mat: color_mats.add(ColorMaterial::from_color(Palette::CYAN_HDR)),
         proj_charged_mat: color_mats.add(ColorMaterial::from_color(LinearRgba::new(0.4, 3.2, 3.6, 1.0))),
         proj_enemy_mesh: meshes.add(Circle::new(6.0)),
         proj_enemy_mat: color_mats.add(ColorMaterial::from_color(Palette::MAGENTA_HDR)),
-        wall_mesh: meshes.add(Rectangle::new(tile_s - 2.0, tile_s - 2.0)),
-        wall_mat: color_mats.add(ColorMaterial::from_color(Palette::WALL_FILL)),
+        wall_mesh: meshes.add(Rectangle::new(tile_s - 4.0, tile_s - 4.0)),
+        wall_mat: color_mats.add(ColorMaterial::from_color(Color::srgb(0.085, 0.105, 0.165))),
         wall_edge_mesh: meshes.add(Rectangle::new(tile_s, tile_s)),
         wall_edge_mat: color_mats.add(ColorMaterial::from_color(Palette::WALL_EDGE)),
+        turret_base_mesh: meshes.add(RegularPolygon::new(16.0, 8)),
+        camera_mesh: meshes.add(RegularPolygon::new(11.0, 6)),
+        door_barrier_mesh: meshes.add(Rectangle::new(12.0, tile_s * 1.9)),
+        panel_mesh: meshes.add(Rectangle::new(tile_s - 6.0, tile_s - 6.0)),
+        panel_idle_mat: color_mats.add(ColorMaterial::from_color(Color::srgba(0.54, 0.36, 1.0, 0.35))),
+        panel_active_mat: color_mats.add(ColorMaterial::from_color(Palette::CYAN_HDR)),
+        tank_mesh: meshes.add(Circle::new(13.0)),
+        orb_mesh: meshes.add(RegularPolygon::new(5.5, 4)),
+        violet_mat: color_mats.add(ColorMaterial::from_color(Palette::VIOLET_HDR)),
+        door_locked_mat: color_mats.add(ColorMaterial::from_color(Palette::MAGENTA_HDR)),
+        door_open_mat: color_mats.add(ColorMaterial::from_color(Color::srgba(0.0, 0.9, 1.0, 0.20))),
+        dim_mat: color_mats.add(ColorMaterial::from_color(Color::srgb(0.28, 0.32, 0.40))),
         spark_mesh: meshes.add(Rectangle::new(6.0, 6.0)),
+        beam_seg_mesh: meshes.add(Circle::new(4.0)),
+        ring_mesh: meshes.add(Annulus::new(18.0, 21.0)),
         cyan_spark_mat: color_mats.add(ColorMaterial::from_color(Palette::CYAN_HDR)),
         magenta_spark_mat: color_mats.add(ColorMaterial::from_color(Palette::MAGENTA_HDR)),
         orange_spark_mat: color_mats.add(ColorMaterial::from_color(Palette::ORANGE_HDR)),
@@ -209,16 +280,71 @@ fn setup_camera_and_bank(
     commands.insert_resource(bank);
 }
 
+fn spawn_menu_backdrop(
+    mut commands: Commands,
+    bank: Res<RenderAssetsBank>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut cam_q: Query<&mut Transform, With<Camera2d>>,
+) {
+    if let Ok(mut cam_tf) = cam_q.single_mut() {
+        cam_tf.translation.x = 0.0;
+        cam_tf.translation.y = 0.0;
+    }
+    commands.spawn((
+        Mesh2d(meshes.add(Rectangle::new(3000.0, 2000.0))),
+        MeshMaterial2d(bank.floor_mat.clone()),
+        Transform::from_xyz(0.0, 0.0, -5.0),
+        MenuBgGridMarker,
+        DespawnOnExit(GameState::Menu),
+    ));
+}
+
 fn reset_fx_on_run_enter(
+    mut commands: Commands,
     mut trauma: ResMut<CameraTrauma>,
     mut pool: ResMut<ParticlePool>,
     map: Res<TileMap>,
+    bank: Res<RenderAssetsBank>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut cam_q: Query<&mut Transform, With<Camera2d>>,
 ) {
     *trauma = CameraTrauma {
         smoothed_focus: map.player_spawn,
         ..Default::default()
     };
     pool.entities.clear();
+    if let Ok(mut cam_tf) = cam_q.single_mut() {
+        cam_tf.translation.x = map.player_spawn.x;
+        cam_tf.translation.y = map.player_spawn.y;
+    }
+
+    // Spawn Breach Mode world gizmos (hidden until Breach Mode activates).
+    commands.spawn((
+        BreachWorldGizmo::RangeRing,
+        Mesh2d(meshes.add(Annulus::new(tuning::HACK_RANGE - 2.0, tuning::HACK_RANGE))),
+        MeshMaterial2d(bank.dash_ghost_mat.clone()),
+        Transform::from_xyz(map.player_spawn.x, map.player_spawn.y, 13.0),
+        Visibility::Hidden,
+        run_cleanup(),
+    ));
+    commands.spawn((
+        BreachWorldGizmo::SelectRing,
+        Mesh2d(meshes.add(Annulus::new(22.0, 26.0))),
+        MeshMaterial2d(bank.cyan_spark_mat.clone()),
+        Transform::from_xyz(0.0, 0.0, 15.0),
+        Visibility::Hidden,
+        run_cleanup(),
+    ));
+    for seg in 0..16 {
+        commands.spawn((
+            BreachWorldGizmo::CursorArc(seg),
+            Mesh2d(meshes.add(Rectangle::new(7.0, 3.0))),
+            MeshMaterial2d(bank.cyan_spark_mat.clone()),
+            Transform::from_xyz(0.0, 0.0, 16.0),
+            Visibility::Hidden,
+            run_cleanup(),
+        ));
+    }
 }
 
 fn sync_tile_map_visuals(
@@ -269,26 +395,29 @@ fn sync_tile_map_visuals(
     }
 }
 
+#[derive(SystemParam)]
+struct AttachObjectMeshQueries<'w, 's> {
+    turrets: Query<'w, 's, Entity, (With<Turret>, Without<Mesh2d>)>,
+    cameras: Query<'w, 's, Entity, (With<SecurityCamera>, Without<Mesh2d>)>,
+    doors: Query<'w, 's, Entity, (With<DoorNode>, Without<Mesh2d>)>,
+    panels: Query<'w, 's, Entity, (With<ElectricPanel>, Without<Mesh2d>)>,
+    tanks: Query<'w, 's, Entity, (With<ExplosiveTank>, Without<Mesh2d>)>,
+    orbs: Query<'w, 's, Entity, (With<EnergyOrb>, Without<Mesh2d>)>,
+}
+
 fn attach_actor_meshes(
     mut commands: Commands,
     bank: Res<RenderAssetsBank>,
     players: Query<Entity, (With<Player>, Without<Mesh2d>)>,
     enemies: Query<Entity, (With<Enemy>, Without<Mesh2d>)>,
     projectiles: Query<(Entity, &Projectile), Without<Mesh2d>>,
+    objects: AttachObjectMeshQueries,
 ) {
     for ent in &players {
         commands.entity(ent).insert((
             Mesh2d(bank.player_mesh.clone()),
             MeshMaterial2d(bank.player_mat.clone()),
         ));
-        commands.entity(ent).with_children(|parent| {
-            parent.spawn((
-                PlayerBarrelMarker,
-                Mesh2d(bank.barrel_mesh.clone()),
-                MeshMaterial2d(bank.player_mat.clone()),
-                Transform::from_xyz(14.0, 0.0, 1.0),
-            ));
-        });
     }
 
     for ent in &enemies {
@@ -313,6 +442,53 @@ fn attach_actor_meshes(
             },
         ));
     }
+
+    for ent in &objects.turrets {
+        commands
+            .entity(ent)
+            .insert((
+                Mesh2d(bank.turret_base_mesh.clone()),
+                MeshMaterial2d(bank.scout_mat.clone()),
+            ))
+            .with_children(|p| {
+                p.spawn((
+                    TurretBarrelMarker,
+                    Mesh2d(bank.barrel_mesh.clone()),
+                    MeshMaterial2d(bank.scout_mat.clone()),
+                    Transform::from_xyz(14.0, 0.0, 1.0),
+                ));
+            });
+    }
+    for ent in &objects.cameras {
+        commands.entity(ent).insert((
+            Mesh2d(bank.camera_mesh.clone()),
+            MeshMaterial2d(bank.violet_mat.clone()),
+        ));
+    }
+    for ent in &objects.doors {
+        commands.entity(ent).insert((
+            Mesh2d(bank.door_barrier_mesh.clone()),
+            MeshMaterial2d(bank.door_open_mat.clone()),
+        ));
+    }
+    for ent in &objects.panels {
+        commands.entity(ent).insert((
+            Mesh2d(bank.panel_mesh.clone()),
+            MeshMaterial2d(bank.panel_idle_mat.clone()),
+        ));
+    }
+    for ent in &objects.tanks {
+        commands.entity(ent).insert((
+            Mesh2d(bank.tank_mesh.clone()),
+            MeshMaterial2d(bank.orange_spark_mat.clone()),
+        ));
+    }
+    for ent in &objects.orbs {
+        commands.entity(ent).insert((
+            Mesh2d(bank.orb_mesh.clone()),
+            MeshMaterial2d(bank.cyan_spark_mat.clone()),
+        ));
+    }
 }
 
 type PlayerVisTuple<'a> = (
@@ -323,7 +499,13 @@ type PlayerVisTuple<'a> = (
     &'a mut MeshMaterial2d<ColorMaterial>,
 );
 type PlayerVisFilter = (With<Player>, Without<Enemy>, Without<Projectile>);
-type EnemyVisTuple<'a> = (&'a mut Transform, &'a Enemy, &'a mut MeshMaterial2d<ColorMaterial>);
+type EnemyVisTuple<'a> = (
+    &'a mut Transform,
+    &'a Enemy,
+    Option<&'a HackedEnemyState>,
+    Option<&'a Revealed>,
+    &'a mut MeshMaterial2d<ColorMaterial>,
+);
 type EnemyVisFilter = (Without<Player>, Without<Projectile>);
 type ProjVisTuple<'a> = (
     &'a Projectile,
@@ -333,6 +515,55 @@ type ProjVisTuple<'a> = (
     &'a mut Transform,
 );
 type ProjVisFilter = (Without<Player>, Without<Enemy>);
+
+type TurretVisTuple<'a> = (
+    &'a Turret,
+    &'a mut Transform,
+    &'a mut MeshMaterial2d<ColorMaterial>,
+);
+type TurretVisFilter = (
+    Without<Player>,
+    Without<Enemy>,
+    Without<Projectile>,
+    Without<SecurityCamera>,
+    Without<DoorNode>,
+    Without<ElectricPanel>,
+);
+type CameraVisTuple<'a> = (&'a SecurityCamera, &'a mut MeshMaterial2d<ColorMaterial>);
+type CameraVisFilter = (
+    Without<Player>,
+    Without<Enemy>,
+    Without<Projectile>,
+    Without<Turret>,
+    Without<DoorNode>,
+    Without<ElectricPanel>,
+);
+type DoorVisTuple<'a> = (&'a DoorNode, &'a mut MeshMaterial2d<ColorMaterial>);
+type DoorVisFilter = (
+    Without<Player>,
+    Without<Enemy>,
+    Without<Projectile>,
+    Without<Turret>,
+    Without<SecurityCamera>,
+    Without<ElectricPanel>,
+);
+type PanelVisTuple<'a> = (&'a ElectricPanel, &'a mut MeshMaterial2d<ColorMaterial>);
+type PanelVisFilter = (
+    Without<Player>,
+    Without<Enemy>,
+    Without<Projectile>,
+    Without<Turret>,
+    Without<SecurityCamera>,
+    Without<DoorNode>,
+);
+
+#[derive(SystemParam)]
+struct ObjectVisSync<'w, 's> {
+    turrets: Query<'w, 's, TurretVisTuple<'static>, TurretVisFilter>,
+    cameras: Query<'w, 's, CameraVisTuple<'static>, CameraVisFilter>,
+    doors: Query<'w, 's, DoorVisTuple<'static>, DoorVisFilter>,
+    panels: Query<'w, 's, PanelVisTuple<'static>, PanelVisFilter>,
+}
 
 fn sync_actor_visual_states(
     bank: Res<RenderAssetsBank>,
@@ -352,13 +583,18 @@ fn sync_actor_visual_states(
         };
     }
 
-    for (mut tf, enemy, mut mat) in &mut enemy_q {
+    for (mut tf, enemy, hacked, revealed, mut mat) in &mut enemy_q {
         let angle = enemy.facing.y.atan2(enemy.facing.x) - std::f32::consts::FRAC_PI_2;
         tf.rotation = Quat::from_rotation_z(angle);
-        mat.0 = if enemy.state == AiState::Attack && enemy.attack_windup > 0.0 {
-            bank.telegraph_mat.clone()
-        } else {
-            bank.scout_mat.clone()
+        mat.0 = match hacked.map(|h| h.mode) {
+            Some(EnemyHackMode::Control) => bank.controlled_mat.clone(),
+            Some(EnemyHackMode::Overload) => bank.telegraph_mat.clone(),
+            Some(EnemyHackMode::Disrupt) => bank.disrupted_mat.clone(),
+            None if enemy.state == AiState::Attack && enemy.attack_windup > 0.0 => {
+                bank.telegraph_mat.clone()
+            }
+            None if revealed.is_some() => bank.revealed_mat.clone(),
+            None => bank.scout_mat.clone(),
         };
     }
 
@@ -388,6 +624,97 @@ fn sync_actor_visual_states(
     }
 }
 
+fn sync_object_visual_states(bank: Res<RenderAssetsBank>, mut objects: ObjectVisSync) {
+    for (turret, mut tf, mut mat) in &mut objects.turrets {
+        let angle = turret.facing.y.atan2(turret.facing.x);
+        tf.rotation = Quat::from_rotation_z(angle);
+        mat.0 = if turret.burnout_timer > 0.0 {
+            bank.dim_mat.clone()
+        } else {
+            match turret.mode {
+                Some(TurretHackMode::Override) => bank.controlled_mat.clone(),
+                Some(TurretHackMode::Overclock) => bank.telegraph_mat.clone(),
+                None => bank.scout_mat.clone(),
+            }
+        };
+    }
+
+    for (cam, mut mat) in &mut objects.cameras {
+        mat.0 = match cam.mode {
+            Some(CameraHackMode::Reveal) => bank.controlled_mat.clone(),
+            Some(CameraHackMode::Decoy) => bank.telegraph_mat.clone(),
+            None => bank.violet_mat.clone(),
+        };
+    }
+
+    for (door, mut mat) in &mut objects.doors {
+        mat.0 = if door.is_open {
+            bank.door_open_mat.clone()
+        } else {
+            bank.door_locked_mat.clone()
+        };
+    }
+
+    for (panel, mut mat) in &mut objects.panels {
+        mat.0 = if panel.active_timer > 0.0 {
+            bank.panel_active_mat.clone()
+        } else {
+            bank.panel_idle_mat.clone()
+        };
+    }
+}
+
+fn update_breach_world_gizmos(
+    breach: Res<BreachState>,
+    input: Res<PlayerInputState>,
+    player_q: Query<&Transform, (With<Player>, Without<BreachWorldGizmo>)>,
+    mut gizmos: Query<(&BreachWorldGizmo, &mut Transform, &mut Visibility)>,
+) {
+    let p_pos = player_q
+        .single()
+        .ok()
+        .map_or(Vec2::ZERO, |t| t.translation.truncate());
+    let cursor_pos = input.aim_world.unwrap_or(p_pos);
+    let rem_frac = breach.remaining_fraction();
+    let total_segs = 16;
+    let visible_segs = (rem_frac * total_segs as f32).ceil() as usize;
+
+    for (gizmo, mut tf, mut vis) in &mut gizmos {
+        if !breach.active {
+            *vis = Visibility::Hidden;
+            continue;
+        }
+        match *gizmo {
+            BreachWorldGizmo::RangeRing => {
+                *vis = Visibility::Inherited;
+                tf.translation.x = p_pos.x;
+                tf.translation.y = p_pos.y;
+            }
+            BreachWorldGizmo::SelectRing => {
+                if let Some(cand) = breach.selected() {
+                    *vis = Visibility::Inherited;
+                    tf.translation.x = cand.pos.x;
+                    tf.translation.y = cand.pos.y;
+                } else {
+                    *vis = Visibility::Hidden;
+                }
+            }
+            BreachWorldGizmo::CursorArc(idx) => {
+                if idx < visible_segs {
+                    *vis = Visibility::Inherited;
+                    let ang = (idx as f32 / total_segs as f32) * std::f32::consts::TAU;
+                    let r = 24.0;
+                    tf.translation.x = cursor_pos.x + ang.cos() * r;
+                    tf.translation.y = cursor_pos.y + ang.sin() * r;
+                    tf.rotation = Quat::from_rotation_z(ang + std::f32::consts::FRAC_PI_2);
+                } else {
+                    *vis = Visibility::Hidden;
+                }
+            }
+        }
+    }
+}
+
 type ParticleVisTuple<'a> = (
     &'a mut PooledParticle,
     &'a mut Transform,
@@ -395,17 +722,20 @@ type ParticleVisTuple<'a> = (
     &'a mut MeshMaterial2d<ColorMaterial>,
 );
 type DashPlayerTuple<'a> = (&'a Transform, &'a DashState);
-type DashPlayerFilter = (With<Player>, Without<PooledParticle>);
-
-use bevy::ecs::system::SystemParam;
+type DashPlayerFilter = (With<Player>, Without<PooledParticle>, Without<TransientFx>);
 
 #[derive(SystemParam)]
 struct ParticleEventReaders<'w, 's> {
+    real_time: Res<'w, Time<Real>>,
+    time: Res<'w, Time>,
     trauma: ResMut<'w, CameraTrauma>,
     rng: ResMut<'w, CosmeticRng>,
     hits: MessageReader<'w, 's, HitEvent>,
     deaths: MessageReader<'w, 's, DeathEvent>,
     fired: MessageReader<'w, 's, WeaponFiredEvent>,
+    hack_ok: MessageReader<'w, 's, HackSucceededEvent>,
+    hack_fail: MessageReader<'w, 's, HackFailedEvent>,
+    overloads: MessageReader<'w, 's, OverloadDetonatedEvent>,
     player_q: Query<'w, 's, DashPlayerTuple<'static>, DashPlayerFilter>,
     floor_mats: ResMut<'w, Assets<FloorGridMaterial>>,
 }
@@ -463,15 +793,45 @@ fn spawn_particle(
     }
 }
 
+fn spawn_hack_beam_segments(
+    commands: &mut Commands,
+    bank: &RenderAssetsBank,
+    from: Vec2,
+    to: Vec2,
+) {
+    let delta = to - from;
+    let dist = delta.length().max(1.0);
+    let normal = Vec2::new(-delta.y, delta.x) / dist;
+    let segs = 14;
+    for i in 0..=segs {
+        let t = i as f32 / segs as f32;
+        let base_pos = from.lerp(to, t);
+        commands.spawn((
+            TransientFx {
+                age: 0.0,
+                lifetime: 0.34,
+                base_pos,
+                normal,
+                phase: t * std::f32::consts::TAU * 2.0,
+                wave_amp: 9.0,
+                expand_rate: 0.0,
+            },
+            Mesh2d(bank.beam_seg_mesh.clone()),
+            MeshMaterial2d(bank.cyan_spark_mat.clone()),
+            Transform::from_translation(base_pos.extend(15.0)),
+            run_cleanup(),
+        ));
+    }
+}
+
 fn drive_particles_and_trauma(
-    time: Res<Time>,
     mut commands: Commands,
     bank: Res<RenderAssetsBank>,
     mut pool: ResMut<ParticlePool>,
     mut particle_q: Query<ParticleVisTuple>,
     mut events: ParticleEventReaders,
 ) {
-    let dt = time.delta_secs();
+    let dt = events.time.delta_secs();
 
     for ev in events.fired.read() {
         events.trauma.combat_pulse = (events.trauma.combat_pulse + 0.15).min(1.0);
@@ -490,6 +850,54 @@ fn drive_particles_and_trauma(
                 mat: bank.cyan_spark_mat.clone(),
             },
         );
+    }
+
+    for ev in events.hack_ok.read() {
+        events.trauma.chromatic = tuning::CHROMATIC_SPIKE_HACK;
+        if let Some(relay) = ev.relay_pos {
+            spawn_hack_beam_segments(&mut commands, &bank, ev.caster_pos, relay);
+            spawn_hack_beam_segments(&mut commands, &bank, relay, ev.target_pos);
+        } else {
+            spawn_hack_beam_segments(&mut commands, &bank, ev.caster_pos, ev.target_pos);
+        }
+    }
+
+    for ev in events.hack_fail.read() {
+        commands.spawn((
+            TransientFx {
+                age: 0.0,
+                lifetime: 0.35,
+                base_pos: ev.target_pos,
+                normal: Vec2::ZERO,
+                phase: 0.0,
+                wave_amp: 0.0,
+                expand_rate: 3.2,
+            },
+            Mesh2d(bank.ring_mesh.clone()),
+            MeshMaterial2d(bank.orange_spark_mat.clone()),
+            Transform::from_translation(ev.target_pos.extend(15.0)),
+            run_cleanup(),
+        ));
+    }
+
+    for ev in events.overloads.read() {
+        events.trauma.trauma =
+            (events.trauma.trauma + tuning::CAMERA_SHAKE_EXPLOSION_TRAUMA).min(1.0);
+        commands.spawn((
+            TransientFx {
+                age: 0.0,
+                lifetime: 0.30,
+                base_pos: ev.pos,
+                normal: Vec2::ZERO,
+                phase: 0.0,
+                wave_amp: 0.0,
+                expand_rate: 14.0,
+            },
+            Mesh2d(bank.ring_mesh.clone()),
+            MeshMaterial2d(bank.orange_spark_mat.clone()),
+            Transform::from_translation(ev.pos.extend(15.0)),
+            run_cleanup(),
+        ));
     }
 
     for ev in events.hits.read() {
@@ -593,13 +1001,37 @@ fn drive_particles_and_trauma(
     }
 
     if let Some(mut mat) = events.floor_mats.get_mut(&bank.floor_mat) {
-        mat.time = time.elapsed_secs();
+        mat.time = events.real_time.elapsed_secs();
         mat.combat_pulse = events.trauma.combat_pulse;
     }
 }
 
+fn drive_transient_fx(
+    real_time: Res<Time<Real>>,
+    mut commands: Commands,
+    mut transient_q: Query<(Entity, &mut TransientFx, &mut Transform)>,
+) {
+    let real_dt = real_time.delta_secs();
+    for (ent, mut fx, mut tf) in &mut transient_q {
+        fx.age += real_dt;
+        if fx.age >= fx.lifetime {
+            commands.entity(ent).despawn();
+            continue;
+        }
+        let life_t = 1.0 - (fx.age / fx.lifetime);
+        if fx.wave_amp > 0.0 {
+            let offset = fx.normal * ((fx.phase + fx.age * 24.0).sin() * fx.wave_amp * life_t);
+            tf.translation.x = fx.base_pos.x + offset.x;
+            tf.translation.y = fx.base_pos.y + offset.y;
+            tf.scale = Vec3::splat(life_t.max(0.15));
+        } else {
+            tf.scale = Vec3::splat(1.0 + fx.age * fx.expand_rate);
+        }
+    }
+}
+
 fn update_camera_follow_and_shake(
-    time: Res<Time>,
+    real_time: Res<Time<Real>>,
     save: Res<SaveData>,
     input: Res<PlayerInputState>,
     mut trauma: ResMut<CameraTrauma>,
@@ -607,7 +1039,7 @@ fn update_camera_follow_and_shake(
     player_q: Query<&Transform, (With<Player>, Without<Camera2d>)>,
     mut cam_q: Query<(&mut Transform, &mut ChromaticAberration), With<Camera2d>>,
 ) {
-    let dt = time.delta_secs();
+    let dt = real_time.delta_secs();
     let Ok((mut cam_tf, mut chromatic)) = cam_q.single_mut() else {
         return;
     };
@@ -658,6 +1090,7 @@ impl Plugin for EffectsPlugin {
             .init_resource::<CameraTrauma>()
             .init_resource::<ParticlePool>()
             .add_systems(Startup, setup_camera_and_bank)
+            .add_systems(OnEnter(GameState::Menu), spawn_menu_backdrop)
             .add_systems(
                 OnEnter(ActiveRun),
                 reset_fx_on_run_enter.after(crate::world::setup_world_on_run_enter),
@@ -669,7 +1102,10 @@ impl Plugin for EffectsPlugin {
                     sync_tile_map_visuals,
                     attach_actor_meshes,
                     sync_actor_visual_states,
+                    sync_object_visual_states,
+                    update_breach_world_gizmos,
                     drive_particles_and_trauma,
+                    drive_transient_fx,
                     update_camera_follow_and_shake,
                 )
                     .chain()

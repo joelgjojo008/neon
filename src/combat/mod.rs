@@ -8,6 +8,7 @@ use crate::app::{CombatRng, SimSet};
 use crate::data::enemies::EnemyType;
 use crate::data::tuning;
 use crate::game_state::{ActiveRun, GameState, RunOutcome, RunSession, run_cleanup};
+use crate::hacking::{ChainKind, ChainTracker, Revealed};
 use crate::player::{DashState, PostHitGrace};
 use crate::world::TileMap;
 
@@ -311,7 +312,7 @@ pub fn step_projectiles(
             // Friendly fire rule (§5.5): player shots don't hit player; enemy shots don't hit player allies?
             // Wait: enemy shots hit Player (and hacked allies), player shots hit Enemy.
             let valid_target = match owner_fac {
-                Faction::Player => e_fac == Faction::Enemy,
+                Faction::Player => e_fac == Faction::Enemy || e_fac == Faction::Neutral,
                 Faction::Enemy => e_fac == Faction::Player,
                 Faction::Neutral => e_fac != Faction::Neutral,
             };
@@ -355,6 +356,7 @@ type DamageTargetTuple<'a> = (
     Option<&'a DashState>,
     Option<&'a mut PostHitGrace>,
     Option<&'a crate::enemies::Enemy>,
+    Option<&'a Revealed>,
 );
 
 #[derive(SystemParam)]
@@ -365,6 +367,7 @@ pub struct DamageOutcomeCtx<'w> {
     session: ResMut<'w, RunSession>,
     combat_rng: ResMut<'w, CombatRng>,
     map: Res<'w, TileMap>,
+    chains: ResMut<'w, ChainTracker>,
 }
 
 /// Applies `DamageEvent`s respecting player dash i-frames and post-hit grace, and emits `HitEvent`/`DeathEvent`.
@@ -375,7 +378,7 @@ pub fn apply_damage_events(
     mut targets: Query<DamageTargetTuple>,
 ) {
     for ev in damage_reader.read() {
-        let Ok((mut hp, mut tf, &faction, radius, dash_opt, grace_opt, enemy_opt)) =
+        let Ok((mut hp, mut tf, &faction, radius, dash_opt, grace_opt, enemy_opt, revealed_opt)) =
             targets.get_mut(ev.target)
         else {
             continue;
@@ -399,7 +402,18 @@ pub fn apply_damage_events(
             }
         }
 
+        let pos = tf.translation.truncate();
         let mut remaining_dmg = ev.amount.max(0.0);
+
+        // Chain #5: Revealed enemies take +25% damage from precision/charged/Lance hits (§4.4).
+        if revealed_opt.is_some()
+            && ev.attacker_faction == Faction::Player
+            && (ev.is_crit || ev.pierce_shield)
+        {
+            remaining_dmg *= tuning::LANCE_BONUS_REVEALED;
+            ctx.chains.trigger(ChainKind::RevealPrecisionHit, pos);
+        }
+
         if !ev.pierce_shield && hp.shield > 0.0 {
             let absorbed = hp.shield.min(remaining_dmg);
             hp.shield -= absorbed;
@@ -407,7 +421,6 @@ pub fn apply_damage_events(
         }
         hp.current = (hp.current - remaining_dmg).max(0.0);
 
-        let pos = tf.translation.truncate();
         if ev.knockback > 0.0 {
             let push_dir = (pos - ev.source_pos).normalize_or_zero();
             let pushed =

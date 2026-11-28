@@ -1,12 +1,17 @@
 use std::sync::Arc;
 
 use bevy::audio::{AudioPlayer, AudioSource, PlaybackSettings, Volume};
+use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use rand::RngExt;
 
 use crate::app::{CosmeticRng, PresentationSet};
 use crate::combat::{DeathEvent, Faction, HitEvent};
 use crate::data::weapons::WeaponId;
+use crate::hacking::{
+    BreachState, ChainReactionEvent, HackFailedEvent, HackSucceededEvent, HackVariant,
+    OverloadDetonatedEvent,
+};
 use crate::player::{DashState, Player};
 use crate::save::SaveData;
 use crate::weapons::WeaponFiredEvent;
@@ -36,7 +41,7 @@ pub struct SynthSpec {
     pub seed: u64,
 }
 
-/// Synthesizes a mono 16-bit PCM WAV byte buffer from simple oscillator + pitch sweep + ADSR parameters.
+/// Synthesizes a mono 16-bit PCM WAV byte buffer from oscillator + pitch sweep + ADSR parameters.
 pub fn synthesize_wav(spec: SynthSpec) -> Vec<u8> {
     let total_samples = ((SAMPLE_RATE as f32) * spec.duration_secs).max(1.0) as u32;
     let data_bytes = total_samples * 2;
@@ -81,7 +86,6 @@ pub fn synthesize_wav(spec: SynthSpec) -> Vec<u8> {
                 noise_state ^= noise_state >> 7;
                 noise_state ^= noise_state << 17;
                 let norm = (noise_state & 0xFFFF) as f32 / 32768.0 - 1.0;
-                // Gentle low-pass smoothing so white noise feels crisp rather than harsh.
                 lp_prev = lp_prev * 0.6 + norm * 0.4;
                 lp_prev
             }
@@ -118,6 +122,12 @@ pub struct AudioBank {
     pub hurt: Handle<AudioSource>,
     pub enemy_kill: Handle<AudioSource>,
     pub ui_click: Handle<AudioSource>,
+    pub hack_enter: Handle<AudioSource>,
+    pub hack_success: Handle<AudioSource>,
+    pub hack_fail: Handle<AudioSource>,
+    pub overload_boom: Handle<AudioSource>,
+    pub chain_ping: Handle<AudioSource>,
+    pub door_lock: Handle<AudioSource>,
 }
 
 fn add_wav(sources: &mut Assets<AudioSource>, bytes: Vec<u8>) -> Handle<AudioSource> {
@@ -148,11 +158,17 @@ fn init_audio_bank(mut commands: Commands, mut sources: ResMut<Assets<AudioSourc
         hurt: add_wav(&mut sources, s(WaveShape::Saw, 180.0, 65.0, 0.22, 0.005, 0.18, 0.48, 6)),
         enemy_kill: add_wav(&mut sources, s(WaveShape::Square, 420.0, 75.0, 0.18, 0.003, 0.15, 0.34, 7)),
         ui_click: add_wav(&mut sources, s(WaveShape::Sine, 880.0, 1180.0, 0.05, 0.002, 0.04, 0.25, 8)),
+        hack_enter: add_wav(&mut sources, s(WaveShape::Sine, 440.0, 920.0, 0.11, 0.01, 0.08, 0.26, 9)),
+        hack_success: add_wav(&mut sources, s(WaveShape::Sine, 660.0, 1320.0, 0.16, 0.004, 0.12, 0.38, 10)),
+        hack_fail: add_wav(&mut sources, s(WaveShape::Saw, 165.0, 95.0, 0.18, 0.002, 0.14, 0.36, 11)),
+        overload_boom: add_wav(&mut sources, s(WaveShape::Noise, 240.0, 48.0, 0.28, 0.004, 0.24, 0.55, 12)),
+        chain_ping: add_wav(&mut sources, s(WaveShape::Triangle, 1180.0, 1760.0, 0.13, 0.003, 0.10, 0.32, 13)),
+        door_lock: add_wav(&mut sources, s(WaveShape::Square, 240.0, 140.0, 0.10, 0.002, 0.08, 0.34, 14)),
     };
     commands.insert_resource(bank);
 }
 
-/// Helper spawning a fire-and-forget SFX player with slight pitch variation.
+/// Spawns a fire-and-forget SFX player with slight randomized pitch variation.
 pub fn play_sfx(
     commands: &mut Commands,
     handle: &Handle<AudioSource>,
@@ -174,17 +190,23 @@ pub fn play_sfx(
 }
 
 #[derive(Resource, Default)]
-struct PrevDashFlag(bool);
-
-use bevy::ecs::system::SystemParam;
+struct PrevCombatAudioFlags {
+    dashing: bool,
+    breach: bool,
+}
 
 #[derive(SystemParam)]
 struct CombatSfxReaders<'w, 's> {
     fired: MessageReader<'w, 's, WeaponFiredEvent>,
     hits: MessageReader<'w, 's, HitEvent>,
     deaths: MessageReader<'w, 's, DeathEvent>,
+    hack_ok: MessageReader<'w, 's, HackSucceededEvent>,
+    hack_fail: MessageReader<'w, 's, HackFailedEvent>,
+    overloads: MessageReader<'w, 's, OverloadDetonatedEvent>,
+    chains: MessageReader<'w, 's, ChainReactionEvent>,
     dash_q: Query<'w, 's, &'static DashState, With<Player>>,
-    prev_dash: ResMut<'w, PrevDashFlag>,
+    breach: Res<'w, BreachState>,
+    prev: ResMut<'w, PrevCombatAudioFlags>,
 }
 
 fn play_combat_sfx(
@@ -222,23 +244,48 @@ fn play_combat_sfx(
         }
     }
 
+    for ev in readers.hack_ok.read() {
+        let handle = match ev.variant {
+            HackVariant::DoorLock | HackVariant::DoorOpen => &bank.door_lock,
+            _ => &bank.hack_success,
+        };
+        play_sfx(&mut commands, handle, &save, &mut rng, 0.72);
+    }
+
+    for _ in readers.hack_fail.read() {
+        play_sfx(&mut commands, &bank.hack_fail, &save, &mut rng, 0.72);
+    }
+
+    for _ in readers.overloads.read() {
+        play_sfx(&mut commands, &bank.overload_boom, &save, &mut rng, 0.80);
+    }
+
+    for _ in readers.chains.read() {
+        play_sfx(&mut commands, &bank.chain_ping, &save, &mut rng, 0.62);
+    }
+
+    if readers.breach.active && !readers.prev.breach {
+        play_sfx(&mut commands, &bank.hack_enter, &save, &mut rng, 0.55);
+    }
+    readers.prev.breach = readers.breach.active;
+
     if let Ok(dash) = readers.dash_q.single() {
         let dashing = dash.is_dashing();
-        if dashing && !readers.prev_dash.0 {
+        if dashing && !readers.prev.dashing {
             play_sfx(&mut commands, &bank.dash, &save, &mut rng, 0.55);
         }
-        readers.prev_dash.0 = dashing;
+        readers.prev.dashing = dashing;
     } else {
-        readers.prev_dash.0 = false;
+        readers.prev.dashing = false;
     }
 }
 
-/// Audio plugin synthesizing procedural SFX and playing reactive combat cues.
+/// Audio plugin synthesizing procedural SFX and playing reactive combat/hacking cues.
 pub struct GameAudioPlugin;
 
 impl Plugin for GameAudioPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<PrevDashFlag>()
+        app.init_resource::<PrevCombatAudioFlags>()
             .add_systems(Startup, init_audio_bank)
             .add_systems(Update, play_combat_sfx.in_set(PresentationSet::CameraVfx));
     }

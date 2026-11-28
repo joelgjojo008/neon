@@ -1,7 +1,15 @@
 use bevy::prelude::*;
 
+pub mod objects;
+
+use crate::data::enemies::EnemyType;
 use crate::data::tuning;
 use crate::game_state::{ActiveRun, RunConfig};
+
+pub use objects::{
+    CameraHackMode, DoorNode, ElectricPanel, EnergyOrb, ExplosiveTank, SecurityCamera, Turret,
+    TurretHackMode, WorldObjectKind, WorldObjectSpawn,
+};
 
 /// Logical tile types in the active arena / sector grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -39,8 +47,10 @@ pub struct TileMap {
     pub tile_size: f32,
     pub tiles: Vec<TileKind>,
     pub player_spawn: Vec2,
-    pub enemy_spawns: Vec<(Vec2, crate::data::enemies::EnemyType)>,
+    pub enemy_spawns: Vec<(Vec2, EnemyType)>,
+    pub object_spawns: Vec<WorldObjectSpawn>,
     pub dirty_visuals: bool,
+    pub nav_version: u64,
 }
 
 impl Default for TileMap {
@@ -59,7 +69,9 @@ impl TileMap {
             tiles: vec![TileKind::Floor; width * height],
             player_spawn: Vec2::new(tile_size * 3.5, tile_size * (height as f32 * 0.5)),
             enemy_spawns: Vec::new(),
+            object_spawns: Vec::new(),
             dirty_visuals: true,
+            nav_version: 1,
         }
     }
 
@@ -128,7 +140,6 @@ impl TileMap {
                         let dist = dist_sq.sqrt();
                         pos += (delta / dist) * (radius - dist);
                     } else {
-                        // Circle center penetrated tile: push out along shallowest axis.
                         let left_pen = (pos.x - rx_min).abs();
                         let right_pen = (rx_max - pos.x).abs();
                         let bot_pen = (pos.y - ry_min).abs();
@@ -177,7 +188,41 @@ impl TileMap {
         true
     }
 
-    /// Constructs the baseline Milestone 1 combat arena with inner cover pillars.
+    /// Checks simple grid BFS reachability from `from` to `to` (used for door-lock trapping & nav).
+    pub fn has_walkable_path(&self, from: Vec2, to: Vec2) -> bool {
+        let (Some(start), Some(goal)) = (self.world_to_grid(from), self.world_to_grid(to)) else {
+            return false;
+        };
+        if start == goal {
+            return true;
+        }
+        let mut visited = vec![false; self.width * self.height];
+        let mut queue = std::collections::VecDeque::new();
+        visited[start.1 * self.width + start.0] = true;
+        queue.push_back(start);
+        while let Some((c, r)) = queue.pop_front() {
+            if (c, r) == goal {
+                return true;
+            }
+            for (dc, dr) in [(-1isize, 0), (1, 0), (0, -1), (0, 1)] {
+                let nc = c as isize + dc;
+                let nr = r as isize + dr;
+                if nc < 0 || nr < 0 || nc >= self.width as isize || nr >= self.height as isize {
+                    continue;
+                }
+                let (nu, nv) = (nc as usize, nr as usize);
+                let idx = nv * self.width + nu;
+                if !visited[idx] && !self.tiles[idx].blocks_movement() {
+                    visited[idx] = true;
+                    queue.push_back((nu, nv));
+                }
+            }
+        }
+        false
+    }
+
+    /// Constructs the tactical sandbox arena with cover pillars, hackable turret, camera,
+    /// door bulkhead, linked electric floor panels, and coolant tank.
     pub fn build_m1_arena() -> Self {
         let width = 19;
         let height = 13;
@@ -189,7 +234,7 @@ impl TileMap {
                 }
             }
         }
-        // Symmetric cover pillars leaving a clear center sightline and flank lanes.
+        // Cover pillars + upper security bulkhead with a hackable door at (9, 9..=10)
         for &(c, r) in &[
             (6, 3),
             (6, 4),
@@ -199,15 +244,63 @@ impl TileMap {
             (12, 4),
             (12, 8),
             (12, 9),
+            (9, 11),
         ] {
             map.set(c, r, TileKind::Wall);
         }
+        map.set(9, 10, TileKind::DoorOpen);
+        map.set(9, 9, TileKind::DoorOpen);
+
+        // Linked electric floor panel pair in center tactical lane
+        map.set(9, 5, TileKind::ElectricPanel);
+        map.set(10, 6, TileKind::ElectricPanel);
+        map.set(11, 7, TileKind::ElectricPanel);
+
         map.player_spawn = map.grid_to_world(3, 6);
         map.enemy_spawns = vec![
-            (map.grid_to_world(11, 6), crate::data::enemies::EnemyType::Scout),
-            (map.grid_to_world(15, 3), crate::data::enemies::EnemyType::Scout),
-            (map.grid_to_world(15, 9), crate::data::enemies::EnemyType::Scout),
+            (map.grid_to_world(11, 6), EnemyType::Scout),
+            (map.grid_to_world(15, 3), EnemyType::Scout),
+            (map.grid_to_world(15, 9), EnemyType::Scout),
         ];
+
+        map.object_spawns = vec![
+            WorldObjectSpawn {
+                pos: map.grid_to_world(14, 10),
+                kind: WorldObjectKind::Turret {
+                    facing: Vec2::new(-1.0, -0.35),
+                },
+            },
+            WorldObjectSpawn {
+                pos: map.grid_to_world(8, 10),
+                kind: WorldObjectKind::Camera {
+                    facing: Vec2::new(0.4, -0.9),
+                },
+            },
+            WorldObjectSpawn {
+                pos: (map.grid_to_world(9, 9) + map.grid_to_world(9, 10)) * 0.5,
+                kind: WorldObjectKind::Door {
+                    tiles: vec![(9, 9), (9, 10)],
+                    start_open: true,
+                },
+            },
+            WorldObjectSpawn {
+                pos: map.grid_to_world(9, 5),
+                kind: WorldObjectKind::ElectricPanel { group_id: 1 },
+            },
+            WorldObjectSpawn {
+                pos: map.grid_to_world(10, 6),
+                kind: WorldObjectKind::ElectricPanel { group_id: 1 },
+            },
+            WorldObjectSpawn {
+                pos: map.grid_to_world(11, 7),
+                kind: WorldObjectKind::ElectricPanel { group_id: 1 },
+            },
+            WorldObjectSpawn {
+                pos: map.grid_to_world(14, 5),
+                kind: WorldObjectKind::CoolantTank,
+            },
+        ];
+
         map.dirty_visuals = true;
         map
     }
@@ -226,6 +319,10 @@ pub struct WorldPlugin;
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<TileMap>()
-            .add_systems(OnEnter(ActiveRun), setup_world_on_run_enter);
+            .add_systems(
+                OnEnter(ActiveRun),
+                (setup_world_on_run_enter, objects::spawn_world_objects_from_map).chain(),
+            );
+        objects::register_world_object_systems(app);
     }
 }

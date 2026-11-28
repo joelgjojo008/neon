@@ -5,6 +5,7 @@ use crate::combat::{Faction, SpawnProjectileRequest};
 use crate::data::tuning;
 use crate::data::weapons::{WeaponId, WeaponSpec};
 use crate::game_state::ActiveRun;
+use crate::hacking::BreachState;
 use crate::player::{AimDirection, Player, PlayerInputState};
 
 /// Equipped weapons and live firing/charge/reload/heat state.
@@ -83,10 +84,14 @@ pub fn attach_player_loadout(
 pub fn update_player_weapons(
     time: Res<Time>,
     input: Res<PlayerInputState>,
+    breach: Res<BreachState>,
     mut query: Query<(&Transform, &AimDirection, &mut WeaponLoadout), With<Player>>,
     mut proj_writer: MessageWriter<SpawnProjectileRequest>,
     mut fired_writer: MessageWriter<WeaponFiredEvent>,
 ) {
+    if breach.active {
+        return;
+    }
     let dt = time.delta_secs();
     let Ok((tf, aim, mut loadout)) = query.single_mut() else {
         return;

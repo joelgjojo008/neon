@@ -2,9 +2,10 @@ use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 
 use crate::app::{PresentationSet, SimSet};
-use crate::combat::{ColliderRadius, Faction, Health};
+use crate::combat::{ColliderRadius, Faction, Health, Projectile};
 use crate::data::tuning;
 use crate::game_state::{ActiveRun, GameState, run_cleanup};
+use crate::hacking::EnergyPool;
 use crate::world::TileMap;
 
 /// Marker component for the player entity.
@@ -299,6 +300,31 @@ pub fn handle_global_run_keys(
     }
 }
 
+/// Awards a small energy refund when dashing near an active hostile projectile (§5.2).
+pub fn check_dash_near_miss(
+    mut player_q: Query<(&Transform, &mut DashState), With<Player>>,
+    projectiles: Query<&Projectile>,
+    mut energy: ResMut<EnergyPool>,
+) {
+    let Ok((tf, mut dash)) = player_q.single_mut() else {
+        return;
+    };
+    if !dash.is_dashing() || dash.near_miss_awarded {
+        return;
+    }
+    let p_pos = tf.translation.truncate();
+    for proj in &projectiles {
+        if proj.active
+            && proj.owner_faction == Faction::Enemy
+            && proj.pos.distance(p_pos) <= tuning::PLAYER_DASH_NEAR_MISS_RADIUS
+        {
+            dash.near_miss_awarded = true;
+            energy.current = (energy.current + tuning::PLAYER_DASH_NEAR_MISS_ENERGY).min(energy.max);
+            break;
+        }
+    }
+}
+
 /// Player plugin registering input, movement, and run-entry spawning.
 pub struct PlayerPlugin;
 
@@ -311,6 +337,10 @@ impl Plugin for PlayerPlugin {
             )
             .add_systems(Update, poll_hardware_input.before(PresentationSet::CameraVfx))
             .add_systems(Update, handle_global_run_keys.in_set(PresentationSet::UiSync))
-            .add_systems(FixedUpdate, move_player.in_set(SimSet::Movement));
+            .add_systems(FixedUpdate, move_player.in_set(SimSet::Movement))
+            .add_systems(
+                FixedUpdate,
+                check_dash_near_miss.in_set(SimSet::CombatCollision),
+            );
     }
 }
