@@ -38,3 +38,11 @@
 - **Decision**: Model the §14 `GameState` enum (`Boot`, `Menu`, `MetaShop`, `Settings`, `Loading`, `Playing`, `Paused`, `UpgradeSelect`, `GameOver`, `Victory`) alongside an `ActiveRun` `ComputedStates` active during `Playing | Paused | UpgradeSelect`. Run-scoped world entities carry `DespawnOnExit(ActiveRun)` while per-screen UI overlays carry `DespawnOnExit(GameState::...)`.
 - **Why**: Preserves the exact state list from §14 while preventing pause or upgrade selection from despawning the active level/player, and guarantees 100% teardown via Bevy's built-in state-scoped cleanup whenever exiting a run (including `Playing -> Loading -> Playing` quick restarts).
 
+## D-007: Room-Scoped Simulation Over Persistent Multi-Sector Graph
+- **Decision**: Generate all 4 sectors cleanly up front into `GeneratedFacility` (`Resource`), while instantiating only the active room's entities tagged with `RoomEntity`. Crossing an unlocked portal despawns old `RoomEntity` entities (preserving Player HP/shield/weapons, Upgrades, EnergyPool, TraceMeter, and Sector graph state) and loads the target room cleanly with a `0.65 s` portal re-entry cooldown.
+- **Why**: Eliminates offscreen enemy CPU/raycast overhead across 25+ rooms per run (`avg_step_us = 253.3 µs`) while preserving full persistent world/room-clear/minimap continuity.
+
+## D-008: Dependency-Free RebindKey Enum & Save Schema v2
+- **Decision**: Model customizable bindings via `RebindKey` (`serde`-derivable) instead of enabling Bevy's `serialize` feature across the whole engine crate, and bump `SAVE_VERSION = 2` with explicit `v1 -> v2` migration + `.bak` corruption recovery in `src/save/mod.rs`.
+- **Why**: Keeps `Cargo.toml` lean without altering Bevy's feature graph while supporting atomic `temp -> sync_all -> .bak -> rename` saves and backward-compatible JSON upgrades.
+

@@ -1,13 +1,18 @@
 use std::sync::Arc;
 
-use bevy::audio::{AudioPlayer, AudioSource, PlaybackSettings, Volume};
+use bevy::audio::{
+    AudioPlayer, AudioSink, AudioSinkPlayback, AudioSource, PlaybackSettings, Volume,
+};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use rand::RngExt;
 
 use crate::app::{CosmeticRng, PresentationSet};
+use crate::boss::ArchitectEncounterState;
 use crate::combat::{DeathEvent, Faction, HitEvent};
 use crate::data::weapons::WeaponId;
+use crate::enemies::{AiState, Enemy};
+use crate::game_state::GameState;
 use crate::hacking::{
     BreachState, ChainReactionEvent, HackFailedEvent, HackSucceededEvent, HackVariant,
     OverloadDetonatedEvent,
@@ -131,6 +136,65 @@ pub struct AudioBank {
     pub overload_boom: Handle<AudioSource>,
     pub chain_ping: Handle<AudioSource>,
     pub door_lock: Handle<AudioSource>,
+    pub music_calm: Handle<AudioSource>,
+    pub music_combat: Handle<AudioSource>,
+    pub music_boss: Handle<AudioSource>,
+}
+
+/// Synthesizes a 6-second looping cyberpunk pentatonic synth stem at `bpm` (§11.3).
+fn synthesize_music_stem(notes_hz: &[f32], step_secs: f32, shape: WaveShape, gain: f32) -> Vec<u8> {
+    let total_secs = step_secs * notes_hz.len() as f32;
+    let total_samples = ((SAMPLE_RATE as f32) * total_secs) as u32;
+    let data_bytes = total_samples * 2;
+    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    wav.extend_from_slice(b"WAVE");
+    wav.extend_from_slice(b"fmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    wav.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_bytes.to_le_bytes());
+
+    let mut phase = 0.0f32;
+    for i in 0..total_samples {
+        let t = i as f32 / SAMPLE_RATE as f32;
+        let step_idx = ((t / step_secs) as usize) % notes_hz.len();
+        let step_t = (t % step_secs) / step_secs;
+        let freq = notes_hz[step_idx];
+        phase = (phase + freq / SAMPLE_RATE as f32).fract();
+        let wave = match shape {
+            WaveShape::Sine => (phase * std::f32::consts::TAU).sin(),
+            WaveShape::Triangle => 1.0 - 4.0 * (phase - 0.5).abs(),
+            WaveShape::Saw => (phase * 2.0 - 1.0) * 0.65,
+            WaveShape::Square => {
+                if phase < 0.5 {
+                    0.6
+                } else {
+                    -0.6
+                }
+            }
+            WaveShape::Noise => 0.0,
+        };
+        let env = (1.0 - step_t).powf(0.8) * (step_t * 14.0).min(1.0);
+        let sample = (wave * env * gain).clamp(-1.0, 1.0);
+        let pcm = (sample * i16::MAX as f32) as i16;
+        wav.extend_from_slice(&pcm.to_le_bytes());
+    }
+    wav
+}
+
+/// Identifies each adaptive procedural music layer.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MusicLayer {
+    Calm,
+    Combat,
+    Boss,
 }
 
 fn add_wav(sources: &mut Assets<AudioSource>, bytes: Vec<u8>) -> Handle<AudioSource> {
@@ -248,7 +312,45 @@ fn init_audio_bank(mut commands: Commands, mut sources: ResMut<Assets<AudioSourc
             &mut sources,
             s(WaveShape::Square, 240.0, 140.0, 0.10, 0.002, 0.08, 0.34, 14),
         ),
+        music_calm: add_wav(
+            &mut sources,
+            synthesize_music_stem(
+                &[110.0, 130.8, 146.8, 164.8, 196.0, 146.8, 130.8, 98.0],
+                0.50,
+                WaveShape::Triangle,
+                0.24,
+            ),
+        ),
+        music_combat: add_wav(
+            &mut sources,
+            synthesize_music_stem(
+                &[110.0, 110.0, 220.0, 130.8, 164.8, 196.0, 220.0, 146.8],
+                0.25,
+                WaveShape::Saw,
+                0.20,
+            ),
+        ),
+        music_boss: add_wav(
+            &mut sources,
+            synthesize_music_stem(
+                &[82.4, 164.8, 98.0, 196.0, 110.0, 220.0, 146.8, 82.4],
+                0.18,
+                WaveShape::Square,
+                0.22,
+            ),
+        ),
     };
+    for (layer, handle) in [
+        (MusicLayer::Calm, bank.music_calm.clone()),
+        (MusicLayer::Combat, bank.music_combat.clone()),
+        (MusicLayer::Boss, bank.music_boss.clone()),
+    ] {
+        commands.spawn((
+            layer,
+            AudioPlayer::new(handle),
+            PlaybackSettings::LOOP.with_volume(Volume::Linear(0.0)),
+        ));
+    }
     commands.insert_resource(bank);
 }
 
@@ -367,13 +469,65 @@ fn play_combat_sfx(
     }
 }
 
-/// Audio plugin synthesizing procedural SFX and playing reactive combat/hacking cues.
+fn update_adaptive_music(
+    time: Res<Time<Real>>,
+    save: Res<SaveData>,
+    state: Res<State<GameState>>,
+    boss_state: Res<ArchitectEncounterState>,
+    enemies: Query<(&Enemy, &Faction)>,
+    mut stems: Query<(&MusicLayer, &mut AudioSink)>,
+) {
+    let dt = time.delta_secs();
+    let master_music =
+        (save.settings.master_volume * save.settings.music_volume * 0.45).clamp(0.0, 1.0);
+    let in_boss = *state.get() == GameState::Playing && boss_state.spawned && !boss_state.defeated;
+    let in_combat = *state.get() == GameState::Playing
+        && enemies.iter().any(|(e, f)| {
+            *f == Faction::Enemy
+                && matches!(e.state, AiState::Detect | AiState::Chase | AiState::Attack)
+        });
+
+    for (layer, mut sink) in &mut stems {
+        let weight = match layer {
+            MusicLayer::Boss => {
+                if in_boss {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            MusicLayer::Combat => {
+                if !in_boss && in_combat {
+                    0.9
+                } else {
+                    0.0
+                }
+            }
+            MusicLayer::Calm => {
+                if !in_boss && !in_combat {
+                    0.85
+                } else {
+                    0.2
+                }
+            }
+        };
+        let target_vol = master_music * weight;
+        let cur = sink.volume().to_linear();
+        let next = cur + (target_vol - cur) * (dt * 4.0).min(1.0);
+        sink.set_volume(Volume::Linear(next));
+    }
+}
+
+/// Audio plugin synthesizing procedural SFX and adaptive 3-layer music stems.
 pub struct GameAudioPlugin;
 
 impl Plugin for GameAudioPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<PrevCombatAudioFlags>()
             .add_systems(Startup, init_audio_bank)
-            .add_systems(Update, play_combat_sfx.in_set(PresentationSet::CameraVfx));
+            .add_systems(
+                Update,
+                (play_combat_sfx, update_adaptive_music).in_set(PresentationSet::CameraVfx),
+            );
     }
 }

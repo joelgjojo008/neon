@@ -10,6 +10,7 @@ use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin, MeshMateria
 use rand::RngExt;
 
 use crate::app::{CosmeticRng, PresentationSet};
+use crate::boss::{ArchitectEncounterState, BossCoreNode, TheArchitect};
 use crate::combat::{DeathEvent, Faction, HitEvent, Projectile, RepairPickup};
 use crate::data::enemies::EnemyType;
 use crate::data::palette::Palette;
@@ -483,6 +484,8 @@ struct AttachObjectMeshQueries<'w, 's> {
     stations: Query<'w, 's, Entity, (With<RepairStation>, Without<Mesh2d>)>,
     gates: Query<'w, 's, Entity, (With<SectorGateNode>, Without<Mesh2d>)>,
     extracts: Query<'w, 's, Entity, (With<ExtractionNode>, Without<Mesh2d>)>,
+    bosses: Query<'w, 's, Entity, (With<TheArchitect>, Without<Mesh2d>)>,
+    cores: Query<'w, 's, Entity, (With<BossCoreNode>, Without<Mesh2d>)>,
 }
 
 fn attach_actor_meshes(
@@ -616,6 +619,19 @@ fn attach_actor_meshes(
         commands.entity(ent).insert((
             Mesh2d(bank.gate_mesh.clone()),
             MeshMaterial2d(bank.key_mat.clone()),
+        ));
+    }
+    for ent in &objects.bosses {
+        commands.entity(ent).insert((
+            Mesh2d(bank.enemy_tank_mesh.clone()),
+            MeshMaterial2d(bank.magenta_spark_mat.clone()),
+            Transform::from_scale(Vec3::splat(1.7)),
+        ));
+    }
+    for ent in &objects.cores {
+        commands.entity(ent).insert((
+            Mesh2d(bank.terminal_mesh.clone()),
+            MeshMaterial2d(bank.violet_mat.clone()),
         ));
     }
 }
@@ -1218,8 +1234,12 @@ fn update_camera_follow_and_shake(
 fn draw_sniper_telegraph_lasers(
     mut gizmos: Gizmos,
     map: Res<TileMap>,
+    boss_state: Res<ArchitectEncounterState>,
     enemies: Query<(&Transform, &Enemy)>,
 ) {
+    if let Some(tp) = boss_state.telegraph_pos {
+        gizmos.circle_2d(tp, boss_state.telegraph_radius, Palette::MAGENTA);
+    }
     for (tf, enemy) in &enemies {
         if let Some(end) = enemy.sniper_laser_end {
             let start = tf.translation.truncate();

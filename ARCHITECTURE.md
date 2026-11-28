@@ -48,21 +48,21 @@ flowchart LR
 ## Determinism Design
 - Four independent `ChaCha8Rng` resources: `GenerationRng`, `CombatRng`, `LootRng`, `CosmeticRng`.
 - Gameplay systems read only `GenerationRng` / `CombatRng` / `LootRng`; visual particles, camera shake jitter, and audio pitch variations read `CosmeticRng` (never mutating sim state).
-- Same seed + version + meta-unlock set produces an identical sector/room/encounter layout (verified by structural hash tests across 1,000+ seeds).
+- Same seed + version + meta-unlock set produces an identical sector/room/encounter layout (verified across `1..=200` seeds by structural hash tests).
 
-## Save Schema (`save_v1`)
-Stored atomically (`temp` -> `sync_all` -> `rename`) at the OS app data directory (`~/Library/Application Support/neon-breach/save.json` on macOS):
-- `version: u32`
+## Save Schema (`SAVE_VERSION = 2`)
+Stored atomically (`temp` -> `sync_all` -> `.bak` preserve -> `rename`) at the OS app data directory (`~/Library/Application Support/neon-breach/save.json` on macOS):
+- `version: u32` (`v1 -> v2` auto-migration supported via `parse_and_migrate_save`)
 - `fragments: u64`
 - `unlocks: UnlockFlags` (weapons, permanent hacks, pool expansions, escalation unlocked)
 - `meta_upgrades: MetaUpgradeLevels` (tiered starting bonuses)
 - `best_progress: BestProgress` (highest sector, clears, fastest win, highest escalation)
 - `stats: LifetimeStats` (runs, wins, kills, hacks, max chain)
-- `settings: UserSettings` (volumes, screen shake, reduce motion, photosensitivity-safe, aim assist, fullscreen, vsync, resolution scale, keybindings)
+- `settings: UserSettings` (volumes, screen shake, reduce motion, photosensitivity-safe, aim assist, fullscreen, vsync, resolution scale, serializable `KeyBindings`)
 - `tutorial_flags: TutorialFlags`
 
 ## Extension Guides
-- **Adding an Enemy**: Add base stats to `data/enemies.rs`, add variant to `EnemyKind`, and configure FSM behavior tags; perception, steering, and A* navigation are shared.
-- **Adding a Hack**: Add target kind/variant to `hacking/types.rs`, tunable costs/durations to `data/tuning.rs`, and handler in `hacking/effects.rs`.
-- **Adding an Upgrade**: Register definition in `data/upgrades.rs` and apply modifier field in `upgrades/stats.rs` (`ComputedPlayerStats`).
-- **Adding a Room Template**: Append an ASCII grid template + metadata to `procedural/templates.rs`; startup tests automatically verify door symmetry, connectivity, and spawn clearance.
+- **Adding an Enemy**: Add base stats to `data/enemies.rs`, add variant to `EnemyType`, and configure FSM behavior in `enemies/mod.rs`; perception, steering, and A* navigation are shared.
+- **Adding a Hack**: Add target kind/variant to `hacking/mod.rs`, tunable costs/durations to `data/tuning.rs`, and handler in `hacking/effects.rs`.
+- **Adding an Upgrade**: Register definition in `data/upgrades.rs` and apply modifier field in `upgrades/mod.rs` (`RunModifiers`).
+- **Adding a Room Template**: Append an ASCII grid template + metadata to `procedural/templates.rs`; `validate_all_templates()` runs at startup and in tests to verify bounds, legend characters, walkability, and spawn clearance.

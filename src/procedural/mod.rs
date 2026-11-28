@@ -560,16 +560,8 @@ fn populate_room_contents(
             None
         }
         RoomType::BossArena => {
-            // M4 spawns a Boss Vanguard encounter; M5 replaces/attaches The Architect directly here.
-            map.enemy_spawns = vec![
-                (spawn_pts[0], EnemyType::Elite),
-                (spawn_pts[1 % spawn_pts.len()], EnemyType::Tank),
-                (spawn_pts[2 % spawn_pts.len()], EnemyType::Sniper),
-            ];
-            map.object_spawns.push(WorldObjectSpawn {
-                pos: safe_center,
-                kind: WorldObjectKind::ExtractionNode,
-            });
+            // The Architect encounter & 20s Extraction Node are managed dynamically by BossPlugin (§10).
+            map.enemy_spawns.clear();
             None
         }
     }
@@ -946,7 +938,9 @@ pub fn handle_room_transitions(
         return;
     };
     room_snapshot.visited = true;
-    let should_lock = !room_snapshot.cleared && !room_snapshot.map.enemy_spawns.is_empty();
+    let should_lock = !room_snapshot.cleared
+        && (!room_snapshot.map.enemy_spawns.is_empty()
+            || room_snapshot.room_type == RoomType::BossArena);
     room_snapshot.lockdown_active = should_lock;
     let mut next_map = room_snapshot.map.clone();
     apply_portal_tile_states(&mut next_map, &room_snapshot.portals, should_lock);
@@ -1122,9 +1116,16 @@ pub fn update_room_clear_and_rewards(mut commands: Commands, mut ctx: RoomClearC
                     .write(OpenUpgradeSelectRequest { count: 3 });
             }
         }
-        RoomType::BossArena if !ctx.session.boss_defeated => {
-            ctx.session.boss_defeated = true;
-            ctx.session.fragments_earned += tuning::FRAG_BOSS + tuning::FRAG_WIN_BONUS;
+        RoomType::BossArena if ctx.session.boss_defeated => {
+            if !reward_claimed && let Some(r) = ctx.facility.current_room_mut() {
+                r.reward_claimed = true;
+            }
+        }
+        RoomType::BossArena => {
+            // Boss encounter remains live until BossPlugin sets `session.boss_defeated = true`.
+            if let Some(r) = ctx.facility.current_room_mut() {
+                r.cleared = false;
+            }
         }
         _ => {}
     }
@@ -1187,6 +1188,17 @@ pub fn handle_room_interactables(
             cache.claimed = true;
             commands.entity(c_ent).despawn();
             open_upgrades.write(OpenUpgradeSelectRequest { count: 3 });
+        }
+    }
+
+    // Post-boss extraction uplink triggers immediately on contact OR `[E]`.
+    if session.boss_defeated {
+        for e_tf in &items.extracts {
+            if p_pos.distance(e_tf.translation.truncate()) <= 34.0 {
+                session.outcome = Some(RunOutcome::Victory);
+                next_state.set_if_different(GameState::Victory);
+                return;
+            }
         }
     }
 
@@ -1302,6 +1314,15 @@ pub fn sync_room_objective_and_compass(mut ctx: ObjectiveSyncQueries) {
         .map(|t| t.translation.truncate())
         .unwrap_or(ctx.map.player_spawn);
 
+    // 0. Post-boss active extraction uplink takes top compass priority over collapsing minions.
+    if ctx.session.boss_defeated
+        && let Some(e_tf) = ctx.extracts.iter().next()
+    {
+        ctx.session.objective_text = "REACH EXTRACTION UPLINK BEFORE COLLAPSE!".to_owned();
+        ctx.session.objective_world_pos = Some(e_tf.translation.truncate());
+        return;
+    }
+
     // 1. Live hostile targets inside active room.
     if let Some((e_tf, _, _)) = ctx
         .enemies
@@ -1374,7 +1395,7 @@ pub fn sync_room_objective_and_compass(mut ctx: ObjectiveSyncQueries) {
     }
 }
 
-fn first_hop_toward(sec: &GeneratedSector, start: usize, goal: usize) -> Option<usize> {
+pub fn first_hop_toward(sec: &GeneratedSector, start: usize, goal: usize) -> Option<usize> {
     if start == goal {
         return None;
     }

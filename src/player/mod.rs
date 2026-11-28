@@ -6,6 +6,7 @@ use crate::combat::{ColliderRadius, Faction, Health, Projectile};
 use crate::data::tuning;
 use crate::game_state::{ActiveRun, GameState, run_cleanup};
 use crate::hacking::EnergyPool;
+use crate::save::SaveData;
 use crate::upgrades::RunModifiers;
 use crate::world::TileMap;
 
@@ -103,6 +104,7 @@ pub fn spawn_player_on_run_enter(
 pub fn poll_hardware_input(
     keys: Option<Res<ButtonInput<KeyCode>>>,
     mouse: Option<Res<ButtonInput<MouseButton>>>,
+    save: Res<SaveData>,
     windows: Query<&Window, With<PrimaryWindow>>,
     cameras: Query<(&Camera, &GlobalTransform), With<Camera2d>>,
     player_q: Query<&Transform, With<Player>>,
@@ -161,13 +163,14 @@ pub fn poll_hardware_input(
 
     input.fire_held = mouse.pressed(MouseButton::Left);
     input.fire_just_released = mouse.just_released(MouseButton::Left);
-    input.dash_pressed = keys.just_pressed(KeyCode::Space)
+    let kb = &save.settings.key_bindings;
+    input.dash_pressed = keys.just_pressed(kb.dash.to_keycode())
         || keys.just_pressed(KeyCode::ShiftLeft)
         || keys.just_pressed(KeyCode::ShiftRight);
-    input.reload_pressed = keys.just_pressed(KeyCode::KeyR);
-    input.interact_pressed = keys.just_pressed(KeyCode::KeyE);
+    input.reload_pressed = keys.just_pressed(kb.reload.to_keycode());
+    input.interact_pressed = keys.just_pressed(kb.interact.to_keycode());
     input.breach_toggle_pressed =
-        keys.just_pressed(KeyCode::KeyQ) || mouse.just_pressed(MouseButton::Right);
+        keys.just_pressed(kb.breach.to_keycode()) || mouse.just_pressed(MouseButton::Right);
 
     input.weapon_slot_request = if keys.just_pressed(KeyCode::Digit1) {
         Some(0)
@@ -290,10 +293,17 @@ pub fn handle_global_run_keys(
                 next_state.set_if_different(GameState::Menu);
             }
         }
-        GameState::GameOver => {
+        GameState::GameOver | GameState::Victory => {
             if keys.just_pressed(KeyCode::KeyR) || keys.just_pressed(KeyCode::Enter) {
                 next_state.set_if_different(GameState::Playing);
+            } else if keys.just_pressed(KeyCode::KeyC) {
+                next_state.set_if_different(GameState::MetaShop);
             } else if keys.just_pressed(KeyCode::Escape) {
+                next_state.set_if_different(GameState::Menu);
+            }
+        }
+        GameState::MetaShop | GameState::Settings => {
+            if keys.just_pressed(KeyCode::Escape) {
                 next_state.set_if_different(GameState::Menu);
             }
         }

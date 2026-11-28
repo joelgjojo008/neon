@@ -7,17 +7,19 @@ use bevy::ui_widgets::{Activate, Button as UiButton};
 
 use crate::app::{CosmeticRng, PresentationSet};
 use crate::audio::{AudioBank, play_sfx};
+use crate::boss::ArchitectEncounterState;
 use crate::combat::Health;
 use crate::data::palette::Palette;
 use crate::data::tuning;
 use crate::data::upgrades::{Rarity, UpgradeDef};
 use crate::data::weapons::WeaponSpec;
 use crate::effects::CameraTrauma;
-use crate::game_state::{ActiveRun, GameState, RunConfig, RunSession, hash_seed_str};
+use crate::game_state::{ActiveRun, GameState, RunConfig, RunOutcome, RunSession, hash_seed_str};
 use crate::hacking::{BreachState, ChainReactionEvent, ChainTracker, EnergyPool, TraceMeter};
 use crate::player::{DashState, Player};
 use crate::procedural::{GeneratedFacility, RoomType};
-use crate::save::SaveData;
+use crate::progression::{MetaItemId, MetaPurchaseRequest, meta_item_cost};
+use crate::save::{RebindKey, SaveData, SaveStatus, save_atomic};
 use crate::upgrades::{
     AppliedUpgrades, RerollUpgradeRequest, UpgradeChosenEvent, UpgradeOfferState,
 };
@@ -182,9 +184,12 @@ fn setup_menu_ui(mut commands: Commands, cfg: Res<RunConfig>) {
                 },
             ));
 
-            let start_btn = spawn_styled_button(root, "JACK IN [ENTER]", Palette::CYAN, 260.0);
-            let mode_btn = spawn_styled_button(root, "TOGGLE MODE [M]", Palette::VIOLET, 260.0);
-            let quit_btn = spawn_styled_button(root, "DISCONNECT [ESC]", Palette::MAGENTA, 260.0);
+            let start_btn = spawn_styled_button(root, "JACK IN [ENTER]", Palette::CYAN, 270.0);
+            let cache_btn = spawn_styled_button(root, "THE CACHE [F1]", Palette::ORANGE, 270.0);
+            let settings_btn =
+                spawn_styled_button(root, "SETTINGS [F2]", Palette::TEXT_MUTED, 270.0);
+            let mode_btn = spawn_styled_button(root, "TOGGLE MODE [TAB]", Palette::VIOLET, 270.0);
+            let quit_btn = spawn_styled_button(root, "DISCONNECT [ESC]", Palette::MAGENTA, 270.0);
 
             root.commands().entity(start_btn).observe(
                 |_: On<Activate>,
@@ -197,6 +202,16 @@ fn setup_menu_ui(mut commands: Commands, cfg: Res<RunConfig>) {
                         play_sfx(&mut commands, &bank.ui_click, &save, &mut rng, 0.6);
                     }
                     next.set_if_different(GameState::Playing);
+                },
+            );
+            root.commands().entity(cache_btn).observe(
+                |_: On<Activate>, mut next: ResMut<NextState<GameState>>| {
+                    next.set_if_different(GameState::MetaShop);
+                },
+            );
+            root.commands().entity(settings_btn).observe(
+                |_: On<Activate>, mut next: ResMut<NextState<GameState>>| {
+                    next.set_if_different(GameState::Settings);
                 },
             );
             root.commands().entity(mode_btn).observe(
@@ -225,9 +240,13 @@ fn handle_menu_keys(
     };
     if keys.just_pressed(KeyCode::Enter) {
         next.set_if_different(GameState::Playing);
+    } else if keys.just_pressed(KeyCode::F1) {
+        next.set_if_different(GameState::MetaShop);
+    } else if keys.just_pressed(KeyCode::F2) {
+        next.set_if_different(GameState::Settings);
     } else if keys.just_pressed(KeyCode::Escape) {
         exit.write(AppExit::Success);
-    } else if keys.just_pressed(KeyCode::KeyM) {
+    } else if keys.just_pressed(KeyCode::Tab) {
         cfg.use_procgen = !cfg.use_procgen;
     } else {
         // Live alphanumeric seed input (`A-Z`, `0-9`, `-`, `Backspace`).
@@ -258,9 +277,11 @@ fn handle_menu_keys(
                 (KeyCode::KeyJ, 'J'),
                 (KeyCode::KeyK, 'K'),
                 (KeyCode::KeyL, 'L'),
+                (KeyCode::KeyM, 'M'),
                 (KeyCode::KeyN, 'N'),
                 (KeyCode::KeyO, 'O'),
                 (KeyCode::KeyP, 'P'),
+                (KeyCode::KeyQ, 'Q'),
                 (KeyCode::KeyR, 'R'),
                 (KeyCode::KeyS, 'S'),
                 (KeyCode::KeyT, 'T'),
@@ -683,6 +704,7 @@ struct HudStateRead<'w, 's> {
     breach: Res<'w, BreachState>,
     chains: Res<'w, ChainTracker>,
     session: Res<'w, RunSession>,
+    boss_state: Res<'w, ArchitectEncounterState>,
     facility: Res<'w, GeneratedFacility>,
     trauma: Res<'w, CameraTrauma>,
     save: ResMut<'w, SaveData>,
@@ -919,7 +941,22 @@ fn sync_hud_ui(mut state: HudStateRead, mut widgets: HudWidgetQueries) {
             HudLabel::Weapon if !weapon_str.is_empty() => text.0 = weapon_str.clone(),
             HudLabel::Dash if !dash_str.is_empty() => text.0 = dash_str.clone(),
             HudLabel::Objective => {
-                text.0 = format!("{}{compass_suffix}", state.session.objective_text);
+                if state.boss_state.spawned && !state.boss_state.defeated {
+                    text.0 = format!(
+                        "{} // ARCHITECT HP {:.0}/{:.0} (SHIELD {:.0})",
+                        state.boss_state.phase.label(),
+                        state.boss_state.hp.ceil(),
+                        state.boss_state.max_hp,
+                        state.boss_state.shield.ceil(),
+                    );
+                } else if let Some(ext) = state.session.extraction_timer {
+                    text.0 = format!(
+                        "COLLAPSE IN {:.1}s - {}{compass_suffix}",
+                        ext, state.session.objective_text
+                    );
+                } else {
+                    text.0 = format!("{}{compass_suffix}", state.session.objective_text);
+                }
             }
             HudLabel::Seed => {
                 let key_str = if state.session.has_breach_key {
@@ -1296,7 +1333,330 @@ fn handle_upgrade_select_keys(
     }
 }
 
-/// UI plugin handling menus, HUD, Breach overlay, Upgrades, pause, and death screens.
+#[derive(Component)]
+struct CacheStatusText;
+
+#[derive(Component)]
+struct SettingsText;
+
+fn setup_cache_shop_ui(mut commands: Commands, save: Res<SaveData>, cfg: Res<RunConfig>) {
+    commands
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                padding: UiRect::all(Val::Px(20.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.018, 0.024, 0.042, 0.94)),
+            DespawnOnExit(GameState::MetaShop),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Text::new("THE CACHE // PERMANENT UPLINKS"),
+                TextFont::from_font_size(FontSize::Px(32.0)),
+                TextColor(Palette::ORANGE),
+                Node {
+                    margin: UiRect::bottom(Val::Px(6.0)),
+                    ..default()
+                },
+            ));
+            root.spawn((
+                CacheStatusText,
+                Text::new(format!(
+                    "BANKED FRAGMENTS: {}  |  WINS: {}  |  ESCALATION: +{}",
+                    save.fragments, save.best_progress.wins, cfg.escalation_level
+                )),
+                TextFont::from_font_size(FontSize::Px(15.0)),
+                TextColor(Palette::CYAN),
+                Node {
+                    margin: UiRect::bottom(Val::Px(14.0)),
+                    ..default()
+                },
+            ));
+
+            root.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                flex_wrap: FlexWrap::Wrap,
+                justify_content: JustifyContent::Center,
+                column_gap: Val::Px(10.0),
+                row_gap: Val::Px(8.0),
+                width: Val::Px(960.0),
+                margin: UiRect::bottom(Val::Px(14.0)),
+                ..default()
+            })
+            .with_children(|grid| {
+                for &item in &MetaItemId::ALL {
+                    let label = match meta_item_cost(&save, item) {
+                        Some(cost) => format!("{} [{}F]", item.name(), cost),
+                        None => format!("{} [MAXED]", item.name()),
+                    };
+                    let btn = spawn_styled_button(grid, &label, Palette::ORANGE, 300.0);
+                    grid.commands().entity(btn).observe(
+                        move |_: On<Activate>, mut w: MessageWriter<MetaPurchaseRequest>| {
+                            w.write(MetaPurchaseRequest { item });
+                        },
+                    );
+                }
+            });
+
+            let esc_btn =
+                spawn_styled_button(root, "CYCLE ESCALATION TIER", Palette::VIOLET, 260.0);
+            let back_btn = spawn_styled_button(root, "RETURN [ESC]", Palette::CYAN, 260.0);
+
+            root.commands().entity(esc_btn).observe(
+                |_: On<Activate>, mut cfg: ResMut<RunConfig>, save: Res<SaveData>| {
+                    if save.unlocks.escalation_unlocked {
+                        cfg.escalation_level = (cfg.escalation_level + 1) % 4;
+                    }
+                },
+            );
+            root.commands().entity(back_btn).observe(
+                |_: On<Activate>, mut next: ResMut<NextState<GameState>>| {
+                    next.set_if_different(GameState::Menu);
+                },
+            );
+        });
+}
+
+fn sync_cache_shop_text(
+    save: Res<SaveData>,
+    cfg: Res<RunConfig>,
+    mut q: Query<&mut Text, With<CacheStatusText>>,
+) {
+    if let Ok(mut t) = q.single_mut() {
+        t.0 = format!(
+            "BANKED FRAGMENTS: {}  |  WINS: {}  |  ESCALATION: +{}",
+            save.fragments, save.best_progress.wins, cfg.escalation_level
+        );
+    }
+}
+
+fn setup_settings_ui(mut commands: Commands, save: Res<SaveData>, status: Res<SaveStatus>) {
+    commands
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.018, 0.024, 0.042, 0.94)),
+            DespawnOnExit(GameState::Settings),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Text::new("SYSTEM SETTINGS"),
+                TextFont::from_font_size(FontSize::Px(32.0)),
+                TextColor(Palette::CYAN),
+                Node {
+                    margin: UiRect::bottom(Val::Px(10.0)),
+                    ..default()
+                },
+            ));
+            let notice = status
+                .notice
+                .as_deref()
+                .unwrap_or("ATOMIC PROFILE SYNCED");
+            root.spawn((
+                SettingsText,
+                Text::new(format!(
+                    "MASTER {:.0}% | MUSIC {:.0}% | SFX {:.0}% | SHAKE: {} | SAFE MODE: {} | AIM ASSIST: {} | DASH: {:?} | {}",
+                    save.settings.master_volume * 100.0,
+                    save.settings.music_volume * 100.0,
+                    save.settings.sfx_volume * 100.0,
+                    save.settings.screen_shake,
+                    save.settings.photosensitivity_safe,
+                    save.settings.aim_assist,
+                    save.settings.key_bindings.dash,
+                    notice
+                )),
+                TextFont::from_font_size(FontSize::Px(13.5)),
+                TextColor(Palette::TEXT_PRIMARY),
+                Node {
+                    margin: UiRect::bottom(Val::Px(16.0)),
+                    ..default()
+                },
+            ));
+
+            let b_master = spawn_styled_button(root, "CYCLE MASTER VOLUME", Palette::CYAN, 280.0);
+            let b_music = spawn_styled_button(root, "CYCLE MUSIC VOLUME", Palette::VIOLET, 280.0);
+            let b_sfx = spawn_styled_button(root, "CYCLE SFX VOLUME", Palette::VIOLET, 280.0);
+            let b_safe = spawn_styled_button(root, "TOGGLE PHOTOSENSITIVITY-SAFE", Palette::ORANGE, 280.0);
+            let b_shake = spawn_styled_button(root, "TOGGLE SCREEN SHAKE / MOTION", Palette::ORANGE, 280.0);
+            let b_rebind = spawn_styled_button(root, "CYCLE DASH KEY [SPACE/SHIFT]", Palette::CYAN, 280.0);
+            let b_back = spawn_styled_button(root, "SAVE & RETURN [ESC]", Palette::MAGENTA, 280.0);
+
+            root.commands().entity(b_master).observe(
+                |_: On<Activate>, mut save: ResMut<SaveData>| {
+                    save.settings.master_volume = if save.settings.master_volume > 0.85 {
+                        0.25
+                    } else {
+                        (save.settings.master_volume + 0.25).min(1.0)
+                    };
+                },
+            );
+            root.commands().entity(b_music).observe(
+                |_: On<Activate>, mut save: ResMut<SaveData>| {
+                    save.settings.music_volume = if save.settings.music_volume > 0.85 {
+                        0.0
+                    } else {
+                        (save.settings.music_volume + 0.25).min(1.0)
+                    };
+                },
+            );
+            root.commands().entity(b_sfx).observe(
+                |_: On<Activate>, mut save: ResMut<SaveData>| {
+                    save.settings.sfx_volume = if save.settings.sfx_volume > 0.85 {
+                        0.25
+                    } else {
+                        (save.settings.sfx_volume + 0.25).min(1.0)
+                    };
+                },
+            );
+            root.commands().entity(b_safe).observe(
+                |_: On<Activate>, mut save: ResMut<SaveData>| {
+                    save.settings.photosensitivity_safe = !save.settings.photosensitivity_safe;
+                    save.settings.reduce_motion = save.settings.photosensitivity_safe;
+                },
+            );
+            root.commands().entity(b_shake).observe(
+                |_: On<Activate>, mut save: ResMut<SaveData>| {
+                    save.settings.screen_shake = !save.settings.screen_shake;
+                },
+            );
+            root.commands().entity(b_rebind).observe(
+                |_: On<Activate>, mut save: ResMut<SaveData>| {
+                    save.settings.key_bindings.dash = match save.settings.key_bindings.dash {
+                        RebindKey::Space => RebindKey::ShiftLeft,
+                        _ => RebindKey::Space,
+                    };
+                },
+            );
+            root.commands().entity(b_back).observe(
+                |_: On<Activate>,
+                 save: Res<SaveData>,
+                 status: Res<SaveStatus>,
+                 mut next: ResMut<NextState<GameState>>| {
+                    if let Some(ref path) = status.path {
+                        let _ = save_atomic(path, &save);
+                    }
+                    next.set_if_different(GameState::Menu);
+                },
+            );
+        });
+}
+
+fn sync_settings_text(save: Res<SaveData>, mut q: Query<&mut Text, With<SettingsText>>) {
+    if let Ok(mut t) = q.single_mut() {
+        t.0 = format!(
+            "MASTER {:.0}% | MUSIC {:.0}% | SFX {:.0}% | SHAKE: {} | SAFE MODE: {} | AIM ASSIST: {} | DASH: {:?}",
+            save.settings.master_volume * 100.0,
+            save.settings.music_volume * 100.0,
+            save.settings.sfx_volume * 100.0,
+            save.settings.screen_shake,
+            save.settings.photosensitivity_safe,
+            save.settings.aim_assist,
+            save.settings.key_bindings.dash,
+        );
+    }
+}
+
+fn setup_victory_ui(mut commands: Commands, session: Res<RunSession>, save: Res<SaveData>) {
+    let is_full_win = matches!(session.outcome, Some(RunOutcome::Victory));
+    let headline = if is_full_win {
+        "ARCHITECT SEVERED // EXTRACTION COMPLETE"
+    } else {
+        "EARLY UPLINK EXTRACTED // FRAGMENTS BANKED"
+    };
+    let epilogue = if is_full_win {
+        "TRANSMISSION: Core firewall dissolved. The Architect sleeps across encrypted shards. NEON//BREACH built in Rust + Bevy."
+    } else {
+        "TRANSMISSION: Tactical withdrawal confirmed. 100% of salvaged Data Fragments secured in The Cache."
+    };
+
+    commands
+        .spawn((
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                padding: UiRect::all(Val::Px(24.0)),
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.015, 0.035, 0.055, 0.92)),
+            DespawnOnExit(GameState::Victory),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Text::new(headline),
+                TextFont::from_font_size(FontSize::Px(34.0)),
+                TextColor(Palette::CYAN),
+                Node {
+                    margin: UiRect::bottom(Val::Px(12.0)),
+                    ..default()
+                },
+            ));
+            root.spawn((
+                Text::new(format!(
+                    "SEED: {}  |  SECTOR: {}  |  TIME: {:.1}s  |  KILLS: {}  |  HACKS: {}  |  +{} FRAG (BANK: {})",
+                    session.seed_label,
+                    session.sector,
+                    session.elapsed_secs,
+                    session.kills,
+                    session.hacks_performed,
+                    session.fragments_earned,
+                    save.fragments
+                )),
+                TextFont::from_font_size(FontSize::Px(15.0)),
+                TextColor(Palette::TEXT_PRIMARY),
+                Node {
+                    margin: UiRect::bottom(Val::Px(12.0)),
+                    ..default()
+                },
+            ));
+            root.spawn((
+                Text::new(epilogue),
+                TextFont::from_font_size(FontSize::Px(13.5)),
+                TextColor(Palette::TEXT_MUTED),
+                Node {
+                    margin: UiRect::bottom(Val::Px(22.0)),
+                    ..default()
+                },
+            ));
+
+            let replay_btn =
+                spawn_styled_button(root, "ONE MORE RUN [R / ENTER]", Palette::CYAN, 290.0);
+            let cache_btn = spawn_styled_button(root, "THE CACHE [C]", Palette::ORANGE, 290.0);
+            let menu_btn =
+                spawn_styled_button(root, "MAIN TERMINAL [ESC]", Palette::MAGENTA, 290.0);
+
+            root.commands().entity(replay_btn).observe(
+                |_: On<Activate>, mut next: ResMut<NextState<GameState>>| {
+                    next.set_if_different(GameState::Playing);
+                },
+            );
+            root.commands().entity(cache_btn).observe(
+                |_: On<Activate>, mut next: ResMut<NextState<GameState>>| {
+                    next.set_if_different(GameState::MetaShop);
+                },
+            );
+            root.commands().entity(menu_btn).observe(
+                |_: On<Activate>, mut next: ResMut<NextState<GameState>>| {
+                    next.set_if_different(GameState::Menu);
+                },
+            );
+        });
+}
+
+/// UI plugin handling menus, HUD, Breach overlay, Upgrades, MetaShop, Settings, pause, and end screens.
 pub struct GameUiPlugin;
 
 impl Plugin for GameUiPlugin {
@@ -1304,14 +1664,19 @@ impl Plugin for GameUiPlugin {
         let _ = tuning::PLAYER_MAX_HP;
         app.init_resource::<HudBannerState>()
             .add_systems(OnEnter(GameState::Menu), setup_menu_ui)
+            .add_systems(OnEnter(GameState::MetaShop), setup_cache_shop_ui)
+            .add_systems(OnEnter(GameState::Settings), setup_settings_ui)
             .add_systems(OnEnter(ActiveRun), setup_hud_ui)
             .add_systems(OnEnter(GameState::Paused), setup_pause_ui)
             .add_systems(OnEnter(GameState::UpgradeSelect), setup_upgrade_select_ui)
             .add_systems(OnEnter(GameState::GameOver), setup_gameover_ui)
+            .add_systems(OnEnter(GameState::Victory), setup_victory_ui)
             .add_systems(
                 Update,
                 (
                     handle_menu_keys.run_if(in_state(GameState::Menu)),
+                    sync_cache_shop_text.run_if(in_state(GameState::MetaShop)),
+                    sync_settings_text.run_if(in_state(GameState::Settings)),
                     handle_upgrade_select_keys.run_if(in_state(GameState::UpgradeSelect)),
                     sync_hud_ui.run_if(in_state(GameState::Playing)),
                     update_button_hover_styles,
