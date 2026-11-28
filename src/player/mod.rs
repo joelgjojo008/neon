@@ -319,7 +319,8 @@ pub fn check_dash_near_miss(
             && proj.pos.distance(p_pos) <= tuning::PLAYER_DASH_NEAR_MISS_RADIUS
         {
             dash.near_miss_awarded = true;
-            energy.current = (energy.current + tuning::PLAYER_DASH_NEAR_MISS_ENERGY).min(energy.max);
+            energy.current =
+                (energy.current + tuning::PLAYER_DASH_NEAR_MISS_ENERGY).min(energy.max);
             break;
         }
     }
@@ -335,8 +336,14 @@ impl Plugin for PlayerPlugin {
                 OnEnter(ActiveRun),
                 spawn_player_on_run_enter.after(crate::world::setup_world_on_run_enter),
             )
-            .add_systems(Update, poll_hardware_input.before(PresentationSet::CameraVfx))
-            .add_systems(Update, handle_global_run_keys.in_set(PresentationSet::UiSync))
+            .add_systems(
+                Update,
+                poll_hardware_input.before(PresentationSet::CameraVfx),
+            )
+            .add_systems(
+                Update,
+                handle_global_run_keys.in_set(PresentationSet::UiSync),
+            )
             .add_systems(FixedUpdate, move_player.in_set(SimSet::Movement))
             .add_systems(
                 FixedUpdate,

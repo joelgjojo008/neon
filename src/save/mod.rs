@@ -139,7 +139,10 @@ pub fn default_save_path() -> Option<PathBuf> {
 /// Loads `SaveData` from disk or returns defaults; full atomic write & `.bak` recovery live here.
 pub fn load_or_default(path: Option<&PathBuf>) -> (SaveData, Option<String>) {
     let Some(path) = path else {
-        return (SaveData::default(), Some("No OS save directory resolved; using defaults.".to_owned()));
+        return (
+            SaveData::default(),
+            Some("No OS save directory resolved; using defaults.".to_owned()),
+        );
     };
     match std::fs::read_to_string(path) {
         Ok(raw) => match serde_json::from_str::<SaveData>(&raw) {

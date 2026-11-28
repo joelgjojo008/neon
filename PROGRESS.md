@@ -1,7 +1,7 @@
 # NEON//BREACH — Progress Tracker
 
 ## Current Status
-- **Active Phase**: M3 — Enemy Ecosystem & Weapons
+- **Active Phase**: M4 — Procedural Generation & Upgrades
 - **Toolchain**: Rust `1.100.1` (`stable-aarch64-apple-darwin`), Bevy `0.20.1`, macOS 27.2.1 (Apple M5, Aqua WindowServer)
 
 ## Done
@@ -14,12 +14,18 @@
   - All 5 hack target types: Turret (`Override`/`Overclock`), Camera (`Reveal`/`Decoy` + LOS-free relay), Door (`Open`/`Lock`), Enemy (`Disrupt`/`Control`/`Overload` + Elite resistance), Environment (linked `ElectricPanel` network, `ExplosiveTank`).
   - All 5 named §4.4 chain reactions (`CHAIN xN` callouts, `+10%` dmg/link, Trace reduction) + sine hack beams, fail rings, and distinct procedural SFX.
   - Verified: `cargo clippy --all-targets -- -D warnings`, all 8 headless tests (`m1_core_feel` + `m2_breach`), and visual inspection of `m2_breach.png` (fixed em-dash tofu glyph).
+- **M3 ECOSYSTEM** (`tag: m3-ecosystem`):
+  - All 6 enemy archetypes (`Scout`, `Drone`, `Hunter`, `Sniper`, `Tank`, `Elite`) with distinct behaviors, Tank 70% frontal shield, Drone crash impact onto ground enemies, Sniper laser telegraph + retreat, Hunter flanking burst, Elite mixed dash/burst phases.
+  - Grid A* pathfinder (`src/enemies/nav.rs`) with hazard-cell avoidance + `TileMap.nav_version` invalidation on Door lock/open, squad roles (`Suppressor`, `FlankerLeft`, `FlankerRight`), separation steering, 1/4 staggered LOS checks, and delayed comms alert propagation (`0.32-0.56 s`).
+  - All 4 weapons (`Pulse Pistol`, `Scatter Shotgun` 7 pellets & interruptible per-shell reload, `Rapid SMG` heat + overheat lock + Perfect Vent `R` boost, `Energy Lance` 0.6s charge / 12E / piercing beam / +50% anti-shield & turret), plus mouse-wheel cycling & slot keys `1-4`.
+  - Curated encounter recipes (`Pincer`, `Fortress`, `Pursuit`, `Gridlock`, `Vanguard`) and rare repair pickups.
+  - Verified: `cargo clippy --all-targets -- -D warnings`, all 14 headless tests (`m1_core_feel` 3 + `m2_breach` 5 + `m3_ecosystem` 6).
 
 ## In Progress
-- Milestone 3 (`M3 ECOSYSTEM`): All 6 enemy types (`Scout`, `Drone`, `Hunter`, `Sniper`, `Tank`, `Elite`) with alert propagation delay (`0.3-0.6 s`), grid A* pathfinding with door invalidation + squad roles + separation steering, all 4 weapons (`Pulse Pistol`, `Scatter Shotgun`, `Rapid SMG (Flux)`, `Energy Lance`) + scroll/slot switching, wave spawner recipes + room lockdown/clear flow + health/energy pickups.
+- Milestone 4 (`M4 GENERATION + UPGRADES`): Graph-first 3-sector generator, 12+ ASCII room templates + rotation/mirroring + validation/fallback + 1000-seed property tests, Breach Key + Gate + Sector transitions + lockdown doors, seed entry, minimap + compass pip, 24+ run upgrades + UpgradeSelect UI + Shop/Repair rooms.
 
 ## Next
-- Complete M3 verification (`cargo test`, `cargo clippy --all-targets -- -D warnings`) and tag `m3-ecosystem`.
+- Complete M4 and tag `m4-procgen-upgrades`.
 
 ## Known Bugs
 - None recorded yet.

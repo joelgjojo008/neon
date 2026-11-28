@@ -10,7 +10,8 @@ use bevy::sprite_render::{AlphaMode2d, Material2d, Material2dPlugin, MeshMateria
 use rand::RngExt;
 
 use crate::app::{CosmeticRng, PresentationSet};
-use crate::combat::{DeathEvent, Faction, HitEvent, Projectile};
+use crate::combat::{DeathEvent, Faction, HitEvent, Projectile, RepairPickup};
+use crate::data::enemies::EnemyType;
 use crate::data::palette::Palette;
 use crate::data::tuning;
 use crate::enemies::{AiState, Enemy};
@@ -21,7 +22,7 @@ use crate::hacking::{
 };
 use crate::player::{AimDirection, DashState, Player, PlayerInputState, PostHitGrace};
 use crate::save::SaveData;
-use crate::weapons::WeaponFiredEvent;
+use crate::weapons::{LanceBeamEvent, WeaponFiredEvent};
 use crate::world::objects::{
     CameraHackMode, DoorNode, ElectricPanel, EnergyOrb, ExplosiveTank, SecurityCamera, Turret,
     TurretHackMode,
@@ -113,6 +114,13 @@ pub struct RenderAssetsBank {
     pub player_grace_mat: Handle<ColorMaterial>,
     pub barrel_mesh: Handle<Mesh>,
     pub scout_mesh: Handle<Mesh>,
+    pub drone_mesh: Handle<Mesh>,
+    pub hunter_mesh: Handle<Mesh>,
+    pub sniper_mesh: Handle<Mesh>,
+    pub enemy_tank_mesh: Handle<Mesh>,
+    pub elite_mesh: Handle<Mesh>,
+    pub repair_mesh: Handle<Mesh>,
+    pub success_mat: Handle<ColorMaterial>,
     pub scout_mat: Handle<ColorMaterial>,
     pub controlled_mat: Handle<ColorMaterial>,
     pub disrupted_mat: Handle<ColorMaterial>,
@@ -235,14 +243,29 @@ fn setup_camera_and_bank(
         player_grace_mat: color_mats.add(ColorMaterial::from_color(Palette::ORANGE_HDR)),
         barrel_mesh: meshes.add(Rectangle::new(14.0, 4.0)),
         scout_mesh: meshes.add(RegularPolygon::new(14.5, 3)),
+        drone_mesh: meshes.add(RegularPolygon::new(13.5, 4)),
+        hunter_mesh: meshes.add(Triangle2d::new(
+            Vec2::new(0.0, 17.0),
+            Vec2::new(-12.0, -13.0),
+            Vec2::new(12.0, -13.0),
+        )),
+        sniper_mesh: meshes.add(Rectangle::new(10.0, 26.0)),
+        enemy_tank_mesh: meshes.add(RegularPolygon::new(20.0, 8)),
+        elite_mesh: meshes.add(RegularPolygon::new(22.0, 6)),
+        repair_mesh: meshes.add(Rectangle::new(12.0, 12.0)),
+        success_mat: color_mats.add(ColorMaterial::from_color(Palette::SUCCESS)),
         scout_mat: color_mats.add(ColorMaterial::from_color(Palette::MAGENTA_HDR)),
         controlled_mat: color_mats.add(ColorMaterial::from_color(Palette::CYAN_HDR)),
         disrupted_mat: color_mats.add(ColorMaterial::from_color(Palette::VIOLET_HDR)),
-        revealed_mat: color_mats.add(ColorMaterial::from_color(LinearRgba::new(3.2, 0.5, 2.8, 1.0))),
+        revealed_mat: color_mats.add(ColorMaterial::from_color(LinearRgba::new(
+            3.2, 0.5, 2.8, 1.0,
+        ))),
         telegraph_mat: color_mats.add(ColorMaterial::from_color(Palette::ORANGE_HDR)),
         proj_player_mesh: meshes.add(RegularPolygon::new(6.0, 4)),
         proj_player_mat: color_mats.add(ColorMaterial::from_color(Palette::CYAN_HDR)),
-        proj_charged_mat: color_mats.add(ColorMaterial::from_color(LinearRgba::new(0.4, 3.2, 3.6, 1.0))),
+        proj_charged_mat: color_mats.add(ColorMaterial::from_color(LinearRgba::new(
+            0.4, 3.2, 3.6, 1.0,
+        ))),
         proj_enemy_mesh: meshes.add(Circle::new(6.0)),
         proj_enemy_mat: color_mats.add(ColorMaterial::from_color(Palette::MAGENTA_HDR)),
         wall_mesh: meshes.add(Rectangle::new(tile_s - 4.0, tile_s - 4.0)),
@@ -253,7 +276,9 @@ fn setup_camera_and_bank(
         camera_mesh: meshes.add(RegularPolygon::new(11.0, 6)),
         door_barrier_mesh: meshes.add(Rectangle::new(12.0, tile_s * 1.9)),
         panel_mesh: meshes.add(Rectangle::new(tile_s - 6.0, tile_s - 6.0)),
-        panel_idle_mat: color_mats.add(ColorMaterial::from_color(Color::srgba(0.54, 0.36, 1.0, 0.35))),
+        panel_idle_mat: color_mats.add(ColorMaterial::from_color(Color::srgba(
+            0.54, 0.36, 1.0, 0.35,
+        ))),
         panel_active_mat: color_mats.add(ColorMaterial::from_color(Palette::CYAN_HDR)),
         tank_mesh: meshes.add(Circle::new(13.0)),
         orb_mesh: meshes.add(RegularPolygon::new(5.5, 4)),
@@ -403,13 +428,14 @@ struct AttachObjectMeshQueries<'w, 's> {
     panels: Query<'w, 's, Entity, (With<ElectricPanel>, Without<Mesh2d>)>,
     tanks: Query<'w, 's, Entity, (With<ExplosiveTank>, Without<Mesh2d>)>,
     orbs: Query<'w, 's, Entity, (With<EnergyOrb>, Without<Mesh2d>)>,
+    repairs: Query<'w, 's, Entity, (With<RepairPickup>, Without<Mesh2d>)>,
 }
 
 fn attach_actor_meshes(
     mut commands: Commands,
     bank: Res<RenderAssetsBank>,
     players: Query<Entity, (With<Player>, Without<Mesh2d>)>,
-    enemies: Query<Entity, (With<Enemy>, Without<Mesh2d>)>,
+    enemies: Query<(Entity, &Enemy), Without<Mesh2d>>,
     projectiles: Query<(Entity, &Projectile), Without<Mesh2d>>,
     objects: AttachObjectMeshQueries,
 ) {
@@ -420,11 +446,18 @@ fn attach_actor_meshes(
         ));
     }
 
-    for ent in &enemies {
-        commands.entity(ent).insert((
-            Mesh2d(bank.scout_mesh.clone()),
-            MeshMaterial2d(bank.scout_mat.clone()),
-        ));
+    for (ent, enemy) in &enemies {
+        let mesh = match enemy.kind {
+            EnemyType::Scout => bank.scout_mesh.clone(),
+            EnemyType::Drone => bank.drone_mesh.clone(),
+            EnemyType::Hunter => bank.hunter_mesh.clone(),
+            EnemyType::Sniper => bank.sniper_mesh.clone(),
+            EnemyType::Tank => bank.enemy_tank_mesh.clone(),
+            EnemyType::Elite => bank.elite_mesh.clone(),
+        };
+        commands
+            .entity(ent)
+            .insert((Mesh2d(mesh), MeshMaterial2d(bank.scout_mat.clone())));
     }
 
     for (ent, proj) in &projectiles {
@@ -487,6 +520,12 @@ fn attach_actor_meshes(
         commands.entity(ent).insert((
             Mesh2d(bank.orb_mesh.clone()),
             MeshMaterial2d(bank.cyan_spark_mat.clone()),
+        ));
+    }
+    for ent in &objects.repairs {
+        commands.entity(ent).insert((
+            Mesh2d(bank.repair_mesh.clone()),
+            MeshMaterial2d(bank.success_mat.clone()),
         ));
     }
 }
@@ -733,6 +772,7 @@ struct ParticleEventReaders<'w, 's> {
     hits: MessageReader<'w, 's, HitEvent>,
     deaths: MessageReader<'w, 's, DeathEvent>,
     fired: MessageReader<'w, 's, WeaponFiredEvent>,
+    lance_beams: MessageReader<'w, 's, LanceBeamEvent>,
     hack_ok: MessageReader<'w, 's, HackSucceededEvent>,
     hack_fail: MessageReader<'w, 's, HackFailedEvent>,
     overloads: MessageReader<'w, 's, OverloadDetonatedEvent>,
@@ -850,6 +890,11 @@ fn drive_particles_and_trauma(
                 mat: bank.cyan_spark_mat.clone(),
             },
         );
+    }
+
+    for ev in events.lance_beams.read() {
+        events.trauma.trauma = (events.trauma.trauma + 0.18).min(1.0);
+        spawn_hack_beam_segments(&mut commands, &bank, ev.start, ev.end);
     }
 
     for ev in events.hack_ok.read() {
@@ -1080,6 +1125,31 @@ fn update_camera_follow_and_shake(
     };
 }
 
+fn draw_sniper_telegraph_lasers(
+    mut gizmos: Gizmos,
+    map: Res<TileMap>,
+    enemies: Query<(&Transform, &Enemy)>,
+) {
+    for (tf, enemy) in &enemies {
+        if let Some(end) = enemy.sniper_laser_end {
+            let start = tf.translation.truncate();
+            let dir = (end - start).normalize_or_zero();
+            let max_d = start.distance(end);
+            let mut clipped = end;
+            let mut d = 16.0;
+            while d <= max_d {
+                let pt = start + dir * d;
+                if map.point_blocked(pt) {
+                    clipped = pt;
+                    break;
+                }
+                d += 12.0;
+            }
+            gizmos.line_2d(start, clipped, Palette::ORANGE);
+        }
+    }
+}
+
 /// Visual presentation plugin managing camera, custom shaders, procedural meshes, and pooled particles.
 pub struct EffectsPlugin;
 
@@ -1106,6 +1176,7 @@ impl Plugin for EffectsPlugin {
                     update_breach_world_gizmos,
                     drive_particles_and_trauma,
                     drive_transient_fx,
+                    draw_sniper_telegraph_lasers,
                     update_camera_follow_and_shake,
                 )
                     .chain()

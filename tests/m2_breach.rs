@@ -62,18 +62,19 @@ fn hack_cost_deduction_regen_pause_and_trace_firewall() {
         .translation
         .truncate();
     {
-        let mut p_q = app.world_mut().query_filtered::<&mut Transform, With<Player>>();
+        let mut p_q = app
+            .world_mut()
+            .query_filtered::<&mut Transform, With<Player>>();
         let mut p_tf = p_q.single_mut(app.world_mut()).unwrap();
         p_tf.translation.x = cam_pos.x - 48.0;
         p_tf.translation.y = cam_pos.y - 48.0;
     }
 
     let before_energy = app.world().resource::<EnergyPool>().current;
-    app.world_mut()
-        .write_message(HackExecuteRequest {
-            target: cam_ent,
-            variant: HackVariant::CameraReveal,
-        });
+    app.world_mut().write_message(HackExecuteRequest {
+        target: cam_ent,
+        variant: HackVariant::CameraReveal,
+    });
     step_frames(&mut app, 2);
 
     let energy = app.world().resource::<EnergyPool>();
@@ -100,7 +101,9 @@ fn hack_cost_deduction_regen_pause_and_trace_firewall() {
         .translation
         .truncate();
     {
-        let mut p_q = app.world_mut().query_filtered::<&mut Transform, With<Player>>();
+        let mut p_q = app
+            .world_mut()
+            .query_filtered::<&mut Transform, With<Player>>();
         let mut p_tf = p_q.single_mut(app.world_mut()).unwrap();
         p_tf.translation.x = e_pos.x - 40.0;
         p_tf.translation.y = e_pos.y;
@@ -148,7 +151,9 @@ fn hack_refusal_cases_spend_nothing() {
 
     // 2. Insufficient energy right beside turret
     {
-        let mut p_q = app.world_mut().query_filtered::<&mut Transform, With<Player>>();
+        let mut p_q = app
+            .world_mut()
+            .query_filtered::<&mut Transform, With<Player>>();
         let mut p_tf = p_q.single_mut(app.world_mut()).unwrap();
         p_tf.translation.x = turret_pos.x - 40.0;
         p_tf.translation.y = turret_pos.y;
@@ -161,10 +166,7 @@ fn hack_refusal_cases_spend_nothing() {
     });
     step_frames(&mut app, 2);
     assert_eq!(app.world().resource::<EnergyPool>().current, 5.0);
-    assert_eq!(
-        app.world().get::<Turret>(turret_ent).unwrap().mode,
-        None
-    );
+    assert_eq!(app.world().get::<Turret>(turret_ent).unwrap().mode, None);
 
     // 3. Boss lockout refuses all hacks without spending energy
     app.world_mut().resource_mut::<EnergyPool>().current = 100.0;
@@ -176,12 +178,12 @@ fn hack_refusal_cases_spend_nothing() {
         variant: HackVariant::TurretOverride,
     });
     step_frames(&mut app, 1);
-    let mut reader = app
-        .world_mut()
-        .resource_mut::<Messages<HackFailedEvent>>();
+    let mut reader = app.world_mut().resource_mut::<Messages<HackFailedEvent>>();
     let fails: Vec<_> = reader.drain().collect();
     assert!(
-        fails.iter().any(|f| f.reason == HackFailReason::BossLockedOut),
+        fails
+            .iter()
+            .any(|f| f.reason == HackFailReason::BossLockedOut),
         "Expected BossLockedOut failure"
     );
     assert_eq!(app.world().resource::<EnergyPool>().current, 100.0);
@@ -201,13 +203,13 @@ fn hack_refusal_cases_spend_nothing() {
         variant: HackVariant::TurretOverclock,
     });
     step_frames(&mut app, 1);
-    let mut reader2 = app
-        .world_mut()
-        .resource_mut::<Messages<HackFailedEvent>>();
+    let mut reader2 = app.world_mut().resource_mut::<Messages<HackFailedEvent>>();
     let fails2: Vec<_> = reader2.drain().collect();
-    assert!(fails2
-        .iter()
-        .any(|f| f.reason == HackFailReason::AlreadyHacked));
+    assert!(
+        fails2
+            .iter()
+            .any(|f| f.reason == HackFailReason::AlreadyHacked)
+    );
     assert!((app.world().resource::<EnergyPool>().current - post_hack_energy).abs() < 0.1);
 }
 
@@ -243,7 +245,9 @@ fn camera_grants_los_free_relay_hacking() {
 
     // Put player behind wall where direct LOS to target_pos is blocked, but camera is visible.
     {
-        let mut p_q = app.world_mut().query_filtered::<&mut Transform, With<Player>>();
+        let mut p_q = app
+            .world_mut()
+            .query_filtered::<&mut Transform, With<Player>>();
         let mut p_tf = p_q.single_mut(app.world_mut()).unwrap();
         p_tf.translation.x = blocked_player_pos.x;
         p_tf.translation.y = blocked_player_pos.y;
@@ -259,7 +263,9 @@ fn camera_grants_los_free_relay_hacking() {
 
     // Move player near camera to hack CameraReveal, then hack occluded enemy through relay!
     {
-        let mut p_q = app.world_mut().query_filtered::<&mut Transform, With<Player>>();
+        let mut p_q = app
+            .world_mut()
+            .query_filtered::<&mut Transform, With<Player>>();
         let mut p_tf = p_q.single_mut(app.world_mut()).unwrap();
         p_tf.translation.x = cam_pos.x - 36.0;
         p_tf.translation.y = cam_pos.y;
@@ -272,7 +278,9 @@ fn camera_grants_los_free_relay_hacking() {
 
     // Step back behind wall and hack the occluded enemy via the camera relay!
     {
-        let mut p_q = app.world_mut().query_filtered::<&mut Transform, With<Player>>();
+        let mut p_q = app
+            .world_mut()
+            .query_filtered::<&mut Transform, With<Player>>();
         let mut p_tf = p_q.single_mut(app.world_mut()).unwrap();
         p_tf.translation.x = blocked_player_pos.x;
         p_tf.translation.y = blocked_player_pos.y;
@@ -305,7 +313,9 @@ fn turret_override_expiry_and_energy_loop_chain_2() {
         .truncate();
 
     {
-        let mut p_q = app.world_mut().query_filtered::<&mut Transform, With<Player>>();
+        let mut p_q = app
+            .world_mut()
+            .query_filtered::<&mut Transform, With<Player>>();
         let mut p_tf = p_q.single_mut(app.world_mut()).unwrap();
         p_tf.translation.x = turret_pos.x - 36.0;
         p_tf.translation.y = turret_pos.y;
@@ -377,7 +387,9 @@ fn all_remaining_chain_reactions_1_3_4_5() {
         };
         step_frames(&mut app, 1);
         {
-            let mut p_q = app.world_mut().query_filtered::<&mut Transform, With<Player>>();
+            let mut p_q = app
+                .world_mut()
+                .query_filtered::<&mut Transform, With<Player>>();
             let mut p_tf = p_q.single_mut(app.world_mut()).unwrap();
             p_tf.translation.x = panel_pos.x - 45.0;
             p_tf.translation.y = panel_pos.y;
@@ -402,7 +414,10 @@ fn all_remaining_chain_reactions_1_3_4_5() {
                 break;
             }
         }
-        assert!(saw_panel_arc, "Overload near ElectricPanel must trigger OverloadArcPanel chain");
+        assert!(
+            saw_panel_arc,
+            "Overload near ElectricPanel must trigger OverloadArcPanel chain"
+        );
     }
 
     // Chain #3: Controlled enemy draws nearby enemy aggro
@@ -419,7 +434,9 @@ fn all_remaining_chain_reactions_1_3_4_5() {
         };
         step_frames(&mut app, 1);
         {
-            let mut p_q = app.world_mut().query_filtered::<&mut Transform, With<Player>>();
+            let mut p_q = app
+                .world_mut()
+                .query_filtered::<&mut Transform, With<Player>>();
             let mut p_tf = p_q.single_mut(app.world_mut()).unwrap();
             p_tf.translation.x = center.x - 48.0;
             p_tf.translation.y = center.y;
@@ -430,7 +447,10 @@ fn all_remaining_chain_reactions_1_3_4_5() {
         });
         step_frames(&mut app, 6);
         assert_eq!(
-            app.world().get::<Blackboard>(bystander_e).unwrap().target_entity,
+            app.world()
+                .get::<Blackboard>(bystander_e)
+                .unwrap()
+                .target_entity,
             Some(ally_e),
             "Nearby enemy must swap aggro onto controlled enemy"
         );
@@ -464,6 +484,12 @@ fn all_remaining_chain_reactions_1_3_4_5() {
         {
             let mut e_mut = app.world_mut().get_mut::<Enemy>(pursuer).unwrap();
             e_mut.state = neon_breach::enemies::AiState::Chase;
+            let mut p_mut = app
+                .world_mut()
+                .get_mut::<neon_breach::enemies::Perception>(pursuer)
+                .unwrap();
+            p_mut.last_known_pos = Some(trapped_pos + Vec2::new(-180.0, 0.0));
+            p_mut.memory_timer = 5.0;
         }
         let door_pos = app
             .world()
@@ -472,7 +498,9 @@ fn all_remaining_chain_reactions_1_3_4_5() {
             .translation
             .truncate();
         {
-            let mut p_q = app.world_mut().query_filtered::<&mut Transform, With<Player>>();
+            let mut p_q = app
+                .world_mut()
+                .query_filtered::<&mut Transform, With<Player>>();
             let mut p_tf = p_q.single_mut(app.world_mut()).unwrap();
             p_tf.translation.x = door_pos.x - 48.0;
             p_tf.translation.y = door_pos.y;
@@ -483,7 +511,9 @@ fn all_remaining_chain_reactions_1_3_4_5() {
         });
         step_frames(&mut app, 2);
         assert!(
-            app.world().get::<neon_breach::hacking::Staggered>(pursuer).is_some(),
+            app.world()
+                .get::<neon_breach::hacking::Staggered>(pursuer)
+                .is_some(),
             "Pursuing enemy cut off by locked door must become Staggered"
         );
     }
@@ -510,7 +540,9 @@ fn all_remaining_chain_reactions_1_3_4_5() {
         };
         step_frames(&mut app, 1);
         {
-            let mut p_q = app.world_mut().query_filtered::<&mut Transform, With<Player>>();
+            let mut p_q = app
+                .world_mut()
+                .query_filtered::<&mut Transform, With<Player>>();
             let mut p_tf = p_q.single_mut(app.world_mut()).unwrap();
             p_tf.translation.x = cam_pos.x - 32.0;
             p_tf.translation.y = cam_pos.y;

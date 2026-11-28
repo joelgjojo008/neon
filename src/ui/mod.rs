@@ -534,7 +534,11 @@ struct HudStateRead<'w, 's> {
     player_q: Query<
         'w,
         's,
-        (&'static Health, &'static DashState, Option<&'static WeaponLoadout>),
+        (
+            &'static Health,
+            &'static DashState,
+            Option<&'static WeaponLoadout>,
+        ),
         With<Player>,
     >,
     energy: Res<'w, EnergyPool>,
@@ -596,7 +600,49 @@ fn sync_hud_ui(mut state: HudStateRead, mut widgets: HudWidgetQueries) {
         };
         dash_str = format!("{breach_cd}  |  {dash_cd}");
         if let Some(loadout) = loadout {
-            weapon_str = WeaponSpec::get(loadout.active_weapon()).name.to_owned();
+            let active = loadout.active_weapon();
+            let detail = match active {
+                crate::data::weapons::WeaponId::PulsePistol => {
+                    if loadout.charge_ratio() >= 0.99 {
+                        " [CHARGED]".to_owned()
+                    } else {
+                        String::new()
+                    }
+                }
+                crate::data::weapons::WeaponId::ScatterShotgun => {
+                    if loadout.reload_timer > 0.0 {
+                        format!(
+                            " [{}/{} RELOAD]",
+                            loadout.shotgun_shells,
+                            tuning::SHOTGUN_MAG_SIZE
+                        )
+                    } else {
+                        format!(" [{}/{}]", loadout.shotgun_shells, tuning::SHOTGUN_MAG_SIZE)
+                    }
+                }
+                crate::data::weapons::WeaponId::RapidSmg => {
+                    if loadout.smg_overheat_timer > 0.0 {
+                        " [OVERHEAT - R VENT]".to_owned()
+                    } else if loadout.smg_vent_buff_timer > 0.0 {
+                        " [OVERCLOCKED]".to_owned()
+                    } else {
+                        format!(" [HEAT {:.0}%]", loadout.smg_heat * 100.0)
+                    }
+                }
+                crate::data::weapons::WeaponId::EnergyLance => {
+                    if loadout.fire_cooldown > 0.05 {
+                        format!(" [CD {:.1}s]", loadout.fire_cooldown)
+                    } else {
+                        " [12E BEAM]".to_owned()
+                    }
+                }
+            };
+            weapon_str = format!(
+                "[{}/{}] {}{detail}",
+                loadout.active_idx + 1,
+                loadout.unlocked.len(),
+                WeaponSpec::get(active).name
+            );
             charge_pct = loadout.charge_ratio() * 100.0;
         }
     }
@@ -645,7 +691,13 @@ fn sync_hud_ui(mut state: HudStateRead, mut widgets: HudWidgetQueries) {
                     crate::hacking::effects::cost_and_trace_for_variant(*v).0,
                     state.trace.current,
                 );
-                lines.push(format!("[{}] {} ({:.0}E): {}", i + 1, v.label(), cost, v.preview()));
+                lines.push(format!(
+                    "[{}] {} ({:.0}E): {}",
+                    i + 1,
+                    v.label(),
+                    cost,
+                    v.preview()
+                ));
             }
             lines.push("[TAB] Cycle Target  |  [LMB/ENTER] Execute  |  [Q/ESC] Exit".to_owned());
             lines.join("\n")
@@ -752,21 +804,21 @@ fn setup_pause_ui(mut commands: Commands) {
             let restart_btn = spawn_styled_button(root, "REBOOT RUN [R]", Palette::ORANGE, 250.0);
             let menu_btn = spawn_styled_button(root, "DISCONNECT [Q]", Palette::MAGENTA, 250.0);
 
-            root.commands()
-                .entity(resume_btn)
-                .observe(|_: On<Activate>, mut next: ResMut<NextState<GameState>>| {
+            root.commands().entity(resume_btn).observe(
+                |_: On<Activate>, mut next: ResMut<NextState<GameState>>| {
                     next.set_if_different(GameState::Playing);
-                });
-            root.commands()
-                .entity(restart_btn)
-                .observe(|_: On<Activate>, mut next: ResMut<NextState<GameState>>| {
+                },
+            );
+            root.commands().entity(restart_btn).observe(
+                |_: On<Activate>, mut next: ResMut<NextState<GameState>>| {
                     next.set_if_different(GameState::Loading);
-                });
-            root.commands()
-                .entity(menu_btn)
-                .observe(|_: On<Activate>, mut next: ResMut<NextState<GameState>>| {
+                },
+            );
+            root.commands().entity(menu_btn).observe(
+                |_: On<Activate>, mut next: ResMut<NextState<GameState>>| {
                     next.set_if_different(GameState::Menu);
-                });
+                },
+            );
         });
 }
 
@@ -829,16 +881,16 @@ fn setup_gameover_ui(mut commands: Commands, session: Res<RunSession>) {
             let menu_btn =
                 spawn_styled_button(root, "MAIN TERMINAL [ESC]", Palette::MAGENTA, 290.0);
 
-            root.commands()
-                .entity(retry_btn)
-                .observe(|_: On<Activate>, mut next: ResMut<NextState<GameState>>| {
+            root.commands().entity(retry_btn).observe(
+                |_: On<Activate>, mut next: ResMut<NextState<GameState>>| {
                     next.set_if_different(GameState::Playing);
-                });
-            root.commands()
-                .entity(menu_btn)
-                .observe(|_: On<Activate>, mut next: ResMut<NextState<GameState>>| {
+                },
+            );
+            root.commands().entity(menu_btn).observe(
+                |_: On<Activate>, mut next: ResMut<NextState<GameState>>| {
                     next.set_if_different(GameState::Menu);
-                });
+                },
+            );
         });
 }
 

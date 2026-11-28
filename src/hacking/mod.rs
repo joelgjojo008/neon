@@ -330,10 +330,7 @@ fn reset_hacking_resources(
     virt_time.set_relative_speed(1.0);
 }
 
-fn ensure_realtime_on_exit(
-    mut breach: ResMut<BreachState>,
-    mut virt_time: ResMut<Time<Virtual>>,
-) {
+fn ensure_realtime_on_exit(mut breach: ResMut<BreachState>, mut virt_time: ResMut<Time<Virtual>>) {
     breach.active = false;
     breach.held_via_rmb = false;
     breach.real_timer = 0.0;
@@ -418,7 +415,16 @@ struct BreachScanQueries<'w, 's> {
     trace: Res<'w, TraceMeter>,
     save: Res<'w, SaveData>,
     map: Res<'w, TileMap>,
-    hackables: Query<'w, 's, (Entity, &'static Transform, &'static Hackable, Option<&'static DoorNode>)>,
+    hackables: Query<
+        'w,
+        's,
+        (
+            Entity,
+            &'static Transform,
+            &'static Hackable,
+            Option<&'static DoorNode>,
+        ),
+    >,
     sec_cams: Query<'w, 's, (&'static SecurityCamera, &'static Transform)>,
 }
 
@@ -450,7 +456,10 @@ fn update_breach_mode_realtime(
 
     let toggle_from_input = inputs.input.breach_toggle_pressed;
     inputs.input.breach_toggle_pressed = false;
-    let q_hw = inputs.keys.as_ref().is_some_and(|k| k.just_pressed(KeyCode::KeyQ));
+    let q_hw = inputs
+        .keys
+        .as_ref()
+        .is_some_and(|k| k.just_pressed(KeyCode::KeyQ));
     let rmb_hw = inputs
         .mouse
         .as_ref()
@@ -472,7 +481,9 @@ fn update_breach_mode_realtime(
                 breach.held_via_rmb = rmb_pressed;
                 breach.real_timer = 0.0;
                 breach.selected_idx = 0;
-                inputs.virt_time.set_relative_speed(tuning::BREACH_TIME_SCALE);
+                inputs
+                    .virt_time
+                    .set_relative_speed(tuning::BREACH_TIME_SCALE);
             }
         }
     } else {

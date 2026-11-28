@@ -188,7 +188,9 @@ pub fn execute_hack_requests(
         if prev_trace < tuning::TRACE_THRESHOLD_DRONE
             && ctx.trace.current >= tuning::TRACE_THRESHOLD_DRONE
         {
-            writers.trace_alert_writer.write(TraceAlertEvent::DroneDispatch);
+            writers
+                .trace_alert_writer
+                .write(TraceAlertEvent::DroneDispatch);
         }
         ctx.session.hacks_performed += 1;
         ctx.session.fragments_earned += tuning::FRAG_HACK;
@@ -252,7 +254,10 @@ pub fn execute_hack_requests(
                         let e_pos = e_tf.translation.truncate();
                         if matches!(
                             e_enemy.state,
-                            AiState::Detect | AiState::Chase | AiState::Attack
+                            AiState::Investigate
+                                | AiState::Detect
+                                | AiState::Chase
+                                | AiState::Attack
                         ) && e_pos.distance(target_pos) <= 460.0
                             && !ctx.map.has_walkable_path(e_pos, player_pos)
                         {
@@ -263,8 +268,7 @@ pub fn execute_hack_requests(
                         }
                     }
                     if trapped_any {
-                        ctx.chains
-                            .trigger(ChainKind::DoorLockTrap, target_pos);
+                        ctx.chains.trigger(ChainKind::DoorLockTrap, target_pos);
                     }
                 }
             }
@@ -482,7 +486,8 @@ pub fn step_hacked_enemy_effects(
                 // Chain #1: OVERLOAD near an electric floor panel energizes its linked network.
                 let mut hit_groups = Vec::new();
                 for (panel, _, p_tf) in &panels {
-                    if p_tf.translation.truncate().distance(pos) <= tuning::OVERLOAD_BLAST_RADIUS + 20.0
+                    if p_tf.translation.truncate().distance(pos)
+                        <= tuning::OVERLOAD_BLAST_RADIUS + 20.0
                         && !hit_groups.contains(&panel.group_id)
                     {
                         hit_groups.push(panel.group_id);

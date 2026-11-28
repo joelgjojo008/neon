@@ -40,7 +40,10 @@ fn stationary_player_dies_to_enemy() {
         .resource_mut::<NextState<GameState>>()
         .set(GameState::Playing);
     step_frames(&mut app, 3);
-    assert_eq!(*app.world().resource::<State<GameState>>().get(), GameState::Playing);
+    assert_eq!(
+        *app.world().resource::<State<GameState>>().get(),
+        GameState::Playing
+    );
 
     // Run up to 25 simulated seconds (1500 ticks) with stationary player.
     for _ in 0..1500 {
@@ -170,12 +173,19 @@ fn player_can_dash_and_kill_scout() {
         inp.fire_held = true;
     }
     step_frames(&mut app, 2);
-    app.world_mut().resource_mut::<PlayerInputState>().dash_pressed = false;
+    app.world_mut()
+        .resource_mut::<PlayerInputState>()
+        .dash_pressed = false;
     // Charge 0.5s then release charged shot (28 dmg > 20 Scout HP)
     step_frames(&mut app, 32);
     app.world_mut().resource_mut::<PlayerInputState>().fire_held = false;
     step_frames(&mut app, 60);
 
-    let session = app.world().resource::<neon_breach::game_state::RunSession>();
-    assert!(session.kills >= 1, "Player Pulse Pistol charged shot should kill at least 1 Scout");
+    let session = app
+        .world()
+        .resource::<neon_breach::game_state::RunSession>();
+    assert!(
+        session.kills >= 1,
+        "Player Pulse Pistol charged shot should kill at least 1 Scout"
+    );
 }

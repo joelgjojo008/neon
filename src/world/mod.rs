@@ -318,11 +318,14 @@ pub struct WorldPlugin;
 
 impl Plugin for WorldPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<TileMap>()
-            .add_systems(
-                OnEnter(ActiveRun),
-                (setup_world_on_run_enter, objects::spawn_world_objects_from_map).chain(),
-            );
+        app.init_resource::<TileMap>().add_systems(
+            OnEnter(ActiveRun),
+            (
+                setup_world_on_run_enter,
+                objects::spawn_world_objects_from_map,
+            )
+                .chain(),
+        );
         objects::register_world_object_systems(app);
     }
 }

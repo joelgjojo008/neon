@@ -2,7 +2,9 @@ use bevy::prelude::*;
 use rand::RngExt;
 
 use crate::app::{CombatRng, SimSet};
-use crate::combat::{ColliderRadius, DamageEvent, DeathEvent, Faction, Health, SpawnProjectileRequest};
+use crate::combat::{
+    ColliderRadius, DamageEvent, DeathEvent, Faction, Health, SpawnProjectileRequest,
+};
 use crate::data::tuning;
 use crate::enemies::Enemy;
 use crate::game_state::run_cleanup;
@@ -149,7 +151,10 @@ pub fn spawn_world_objects_from_map(mut commands: Commands, map: Res<TileMap>) {
                     run_cleanup(),
                 ));
             }
-            WorldObjectKind::Door { ref tiles, start_open } => {
+            WorldObjectKind::Door {
+                ref tiles,
+                start_open,
+            } => {
                 commands.spawn((
                     DoorNode {
                         tiles: tiles.clone(),
@@ -199,10 +204,19 @@ pub struct WorldObjectSpawn {
 /// Interactive facility object archetypes placed in rooms.
 #[derive(Debug, Clone)]
 pub enum WorldObjectKind {
-    Turret { facing: Vec2 },
-    Camera { facing: Vec2 },
-    Door { tiles: Vec<(usize, usize)>, start_open: bool },
-    ElectricPanel { group_id: u8 },
+    Turret {
+        facing: Vec2,
+    },
+    Camera {
+        facing: Vec2,
+    },
+    Door {
+        tiles: Vec<(usize, usize)>,
+        start_open: bool,
+    },
+    ElectricPanel {
+        group_id: u8,
+    },
     CoolantTank,
 }
 
@@ -452,10 +466,7 @@ pub fn spawn_energy_orbs_on_deaths(
             .random_range(tuning::ENERGY_ORB_MIN..=tuning::ENERGY_ORB_MAX);
         if has_overridden_turret {
             amount += 3.0;
-            chains.trigger(
-                crate::hacking::ChainKind::TurretEnergyLoop,
-                ev.pos,
-            );
+            chains.trigger(crate::hacking::ChainKind::TurretEnergyLoop, ev.pos);
         }
         commands.spawn((
             EnergyOrb { amount, age: 0.0 },

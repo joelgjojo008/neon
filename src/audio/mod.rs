@@ -116,6 +116,9 @@ pub fn synthesize_wav(spec: SynthSpec) -> Vec<u8> {
 pub struct AudioBank {
     pub pistol: Handle<AudioSource>,
     pub pistol_charged: Handle<AudioSource>,
+    pub shotgun: Handle<AudioSource>,
+    pub smg: Handle<AudioSource>,
+    pub lance: Handle<AudioSource>,
     pub dash: Handle<AudioSource>,
     pub hit: Handle<AudioSource>,
     pub crit: Handle<AudioSource>,
@@ -150,20 +153,101 @@ fn init_audio_bank(mut commands: Commands, mut sources: ResMut<Assets<AudioSourc
         })
     };
     let bank = AudioBank {
-        pistol: add_wav(&mut sources, s(WaveShape::Triangle, 760.0, 220.0, 0.09, 0.004, 0.07, 0.35, 1)),
-        pistol_charged: add_wav(&mut sources, s(WaveShape::Saw, 980.0, 160.0, 0.16, 0.004, 0.13, 0.42, 2)),
-        dash: add_wav(&mut sources, s(WaveShape::Noise, 500.0, 180.0, 0.14, 0.01, 0.12, 0.32, 3)),
-        hit: add_wav(&mut sources, s(WaveShape::Square, 320.0, 120.0, 0.06, 0.002, 0.05, 0.24, 4)),
-        crit: add_wav(&mut sources, s(WaveShape::Sine, 1040.0, 520.0, 0.12, 0.003, 0.10, 0.38, 5)),
-        hurt: add_wav(&mut sources, s(WaveShape::Saw, 180.0, 65.0, 0.22, 0.005, 0.18, 0.48, 6)),
-        enemy_kill: add_wav(&mut sources, s(WaveShape::Square, 420.0, 75.0, 0.18, 0.003, 0.15, 0.34, 7)),
-        ui_click: add_wav(&mut sources, s(WaveShape::Sine, 880.0, 1180.0, 0.05, 0.002, 0.04, 0.25, 8)),
-        hack_enter: add_wav(&mut sources, s(WaveShape::Sine, 440.0, 920.0, 0.11, 0.01, 0.08, 0.26, 9)),
-        hack_success: add_wav(&mut sources, s(WaveShape::Sine, 660.0, 1320.0, 0.16, 0.004, 0.12, 0.38, 10)),
-        hack_fail: add_wav(&mut sources, s(WaveShape::Saw, 165.0, 95.0, 0.18, 0.002, 0.14, 0.36, 11)),
-        overload_boom: add_wav(&mut sources, s(WaveShape::Noise, 240.0, 48.0, 0.28, 0.004, 0.24, 0.55, 12)),
-        chain_ping: add_wav(&mut sources, s(WaveShape::Triangle, 1180.0, 1760.0, 0.13, 0.003, 0.10, 0.32, 13)),
-        door_lock: add_wav(&mut sources, s(WaveShape::Square, 240.0, 140.0, 0.10, 0.002, 0.08, 0.34, 14)),
+        pistol: add_wav(
+            &mut sources,
+            s(
+                WaveShape::Triangle,
+                760.0,
+                220.0,
+                0.09,
+                0.004,
+                0.07,
+                0.35,
+                1,
+            ),
+        ),
+        pistol_charged: add_wav(
+            &mut sources,
+            s(WaveShape::Saw, 980.0, 160.0, 0.16, 0.004, 0.13, 0.42, 2),
+        ),
+        shotgun: add_wav(
+            &mut sources,
+            s(WaveShape::Noise, 320.0, 60.0, 0.19, 0.003, 0.16, 0.55, 15),
+        ),
+        smg: add_wav(
+            &mut sources,
+            s(
+                WaveShape::Square,
+                860.0,
+                340.0,
+                0.045,
+                0.002,
+                0.035,
+                0.24,
+                16,
+            ),
+        ),
+        lance: add_wav(
+            &mut sources,
+            s(WaveShape::Saw, 1480.0, 240.0, 0.26, 0.004, 0.22, 0.50, 17),
+        ),
+        dash: add_wav(
+            &mut sources,
+            s(WaveShape::Noise, 500.0, 180.0, 0.14, 0.01, 0.12, 0.32, 3),
+        ),
+        hit: add_wav(
+            &mut sources,
+            s(WaveShape::Square, 320.0, 120.0, 0.06, 0.002, 0.05, 0.24, 4),
+        ),
+        crit: add_wav(
+            &mut sources,
+            s(WaveShape::Sine, 1040.0, 520.0, 0.12, 0.003, 0.10, 0.38, 5),
+        ),
+        hurt: add_wav(
+            &mut sources,
+            s(WaveShape::Saw, 180.0, 65.0, 0.22, 0.005, 0.18, 0.48, 6),
+        ),
+        enemy_kill: add_wav(
+            &mut sources,
+            s(WaveShape::Square, 420.0, 75.0, 0.18, 0.003, 0.15, 0.34, 7),
+        ),
+        ui_click: add_wav(
+            &mut sources,
+            s(WaveShape::Sine, 880.0, 1180.0, 0.05, 0.002, 0.04, 0.25, 8),
+        ),
+        hack_enter: add_wav(
+            &mut sources,
+            s(WaveShape::Sine, 440.0, 920.0, 0.11, 0.01, 0.08, 0.26, 9),
+        ),
+        hack_success: add_wav(
+            &mut sources,
+            s(WaveShape::Sine, 660.0, 1320.0, 0.16, 0.004, 0.12, 0.38, 10),
+        ),
+        hack_fail: add_wav(
+            &mut sources,
+            s(WaveShape::Saw, 165.0, 95.0, 0.18, 0.002, 0.14, 0.36, 11),
+        ),
+        overload_boom: add_wav(
+            &mut sources,
+            s(WaveShape::Noise, 240.0, 48.0, 0.28, 0.004, 0.24, 0.55, 12),
+        ),
+        chain_ping: add_wav(
+            &mut sources,
+            s(
+                WaveShape::Triangle,
+                1180.0,
+                1760.0,
+                0.13,
+                0.003,
+                0.10,
+                0.32,
+                13,
+            ),
+        ),
+        door_lock: add_wav(
+            &mut sources,
+            s(WaveShape::Square, 240.0, 140.0, 0.10, 0.002, 0.08, 0.34, 14),
+        ),
     };
     commands.insert_resource(bank);
 }
@@ -223,7 +307,10 @@ fn play_combat_sfx(
     for ev in readers.fired.read() {
         let handle = match (ev.weapon, ev.charged) {
             (WeaponId::PulsePistol, true) => &bank.pistol_charged,
-            _ => &bank.pistol,
+            (WeaponId::PulsePistol, false) => &bank.pistol,
+            (WeaponId::ScatterShotgun, _) => &bank.shotgun,
+            (WeaponId::RapidSmg, _) => &bank.smg,
+            (WeaponId::EnergyLance, _) => &bank.lance,
         };
         play_sfx(&mut commands, handle, &save, &mut rng, 0.55);
     }

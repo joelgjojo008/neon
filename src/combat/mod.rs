@@ -5,11 +5,11 @@ use bevy::prelude::*;
 use rand::RngExt;
 
 use crate::app::{CombatRng, SimSet};
-use crate::data::enemies::EnemyType;
+use crate::data::enemies::{EnemyParams, EnemyType};
 use crate::data::tuning;
 use crate::game_state::{ActiveRun, GameState, RunOutcome, RunSession, run_cleanup};
 use crate::hacking::{ChainKind, ChainTracker, Revealed};
-use crate::player::{DashState, PostHitGrace};
+use crate::player::{DashState, Player, PostHitGrace};
 use crate::world::TileMap;
 
 /// Combat allegiance used for projectile hit filtering and friendly fire rules.
@@ -405,6 +405,17 @@ pub fn apply_damage_events(
         let pos = tf.translation.truncate();
         let mut remaining_dmg = ev.amount.max(0.0);
 
+        // Tank 70% frontal armor mitigation (§6.4 / §15).
+        if let Some(enemy) = enemy_opt {
+            let params = EnemyParams::for_type(enemy.kind);
+            if params.frontal_armor > 0.0 {
+                let to_attacker = (ev.source_pos - pos).normalize_or_zero();
+                if enemy.facing.dot(to_attacker) > 0.35 {
+                    remaining_dmg *= 1.0 - params.frontal_armor;
+                }
+            }
+        }
+
         // Chain #5: Revealed enemies take +25% damage from precision/charged/Lance hits (§4.4).
         if revealed_opt.is_some()
             && ev.attacker_faction == Faction::Player
@@ -423,9 +434,9 @@ pub fn apply_damage_events(
 
         if ev.knockback > 0.0 {
             let push_dir = (pos - ev.source_pos).normalize_or_zero();
-            let pushed =
-                ctx.map
-                    .resolve_circle_collision(pos + push_dir * (ev.knockback * 0.08), radius.0);
+            let pushed = ctx
+                .map
+                .resolve_circle_collision(pos + push_dir * (ev.knockback * 0.08), radius.0);
             tf.translation.x = pushed.x;
             tf.translation.y = pushed.y;
         }
@@ -451,9 +462,9 @@ pub fn apply_damage_events(
                 Faction::Player => {
                     ctx.session.cause_of_death = Some(ev.cause_label.to_owned());
                     ctx.session.outcome = Some(RunOutcome::Defeat);
-                    ctx.session.fragments_earned =
-                        ((ctx.session.fragments_earned as f32) * tuning::FRAG_DEATH_PAYOUT_RATIO)
-                            .floor() as u64;
+                    ctx.session.fragments_earned = ((ctx.session.fragments_earned as f32)
+                        * tuning::FRAG_DEATH_PAYOUT_RATIO)
+                        .floor() as u64;
                     ctx.next_state.set_if_different(GameState::GameOver);
                 }
                 Faction::Enemy => {
@@ -469,6 +480,29 @@ pub fn apply_damage_events(
                     commands.entity(ev.target).despawn();
                 }
             }
+        }
+    }
+}
+
+/// Medkit/repair pickup restoring player integrity.
+#[derive(Component, Debug, Clone)]
+pub struct RepairPickup {
+    pub heal_amount: f32,
+}
+
+fn collect_repair_pickups(
+    mut commands: Commands,
+    mut player_q: Query<(&Transform, &mut Health), With<Player>>,
+    pickups: Query<(Entity, &Transform, &RepairPickup), Without<Player>>,
+) {
+    let Ok((p_tf, mut hp)) = player_q.single_mut() else {
+        return;
+    };
+    let p_pos = p_tf.translation.truncate();
+    for (ent, tf, patch) in &pickups {
+        if tf.translation.truncate().distance(p_pos) <= 34.0 && hp.current < hp.max {
+            hp.current = (hp.current + patch.heal_amount).min(hp.max);
+            commands.entity(ent).despawn();
         }
     }
 }
@@ -493,6 +527,7 @@ impl Plugin for CombatPlugin {
                     spawn_projectiles_from_requests,
                     step_projectiles,
                     apply_damage_events,
+                    collect_repair_pickups,
                 )
                     .chain()
                     .in_set(SimSet::CombatCollision),
