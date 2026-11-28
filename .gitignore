@@ -1,0 +1,7 @@
+/target/
+**/*.rs.bk
+*.bak
+.DS_Store
+perf_log.json
+perf_log.txt
+screenshots/

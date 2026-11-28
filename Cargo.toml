@@ -1,0 +1,35 @@
+[package]
+name = "neon_breach"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "NEON//BREACH — cyberpunk top-down tactical hacking action roguelite"
+
+[features]
+default = []
+dev = ["bevy/dynamic_linking"]
+
+[dependencies]
+bevy = { version = "=0.20.1", default-features = false, features = [
+  "2d",
+  "ui",
+  "audio",
+  "wav",
+  "png",
+] }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = "=1.0.154"
+rand = "=0.10.4"
+rand_chacha = "=0.10.0"
+directories = "=6.0.0"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
