@@ -12,6 +12,7 @@ use crate::hacking::{
 };
 use crate::player::Player;
 use crate::save::SaveData;
+use crate::upgrades::RunModifiers;
 use crate::world::objects::{
     CameraHackMode, DoorNode, ElectricPanel, ExplosiveTank, SecurityCamera, Turret, TurretHackMode,
 };
@@ -104,8 +105,11 @@ pub fn execute_hack_requests(
         return;
     };
     let player_pos = p_tf.translation.truncate();
-    let max_range =
-        tuning::HACK_RANGE * (1.0 + f32::from(ctx.save.meta_upgrades.hack_range_tier) * 0.08);
+    let max_range = tuning::HACK_RANGE
+        + ctx.mods.as_ref().map_or(
+            f32::from(ctx.save.meta_upgrades.hack_range_tier) * 25.0,
+            |m| m.hack_range_bonus,
+        );
 
     // Snapshot active camera relays first to avoid borrow conflicts while mutating target cameras.
     let active_relays: Vec<(SecurityCamera, Vec2)> = targets
@@ -168,8 +172,13 @@ pub fn execute_hack_requests(
             continue;
         }
 
-        let (base_cost, trace_add) = cost_and_trace_for_variant(req.variant);
-        let effective_cost = compute_effective_cost(base_cost, ctx.trace.current);
+        let (base_cost, base_trace_add) = cost_and_trace_for_variant(req.variant);
+        let cost_mult = ctx.mods.as_ref().map_or(1.0, |m| m.hack_cost_mult);
+        let trace_mult = ctx.mods.as_ref().map_or(1.0, |m| m.trace_gain_mult);
+        let dur_mult = ctx.mods.as_ref().map_or(1.0, |m| m.hack_duration_mult);
+        let effective_cost =
+            (compute_effective_cost(base_cost, ctx.trace.current) * cost_mult).round();
+        let trace_add = base_trace_add * trace_mult;
         if ctx.energy.current < effective_cost {
             emit_hack_fail(
                 &mut writers.fail_writer,
@@ -201,28 +210,28 @@ pub fn execute_hack_requests(
                 if let Ok(mut turret) = targets.turrets.get_mut(req.target) {
                     turret.faction = Faction::Player;
                     turret.mode = Some(TurretHackMode::Override);
-                    turret.mode_timer = tuning::HACK_DUR_TURRET;
+                    turret.mode_timer = tuning::HACK_DUR_TURRET * dur_mult;
                     hackable.active_hack = true;
                 }
             }
             HackVariant::TurretOverclock => {
                 if let Ok(mut turret) = targets.turrets.get_mut(req.target) {
                     turret.mode = Some(TurretHackMode::Overclock);
-                    turret.mode_timer = tuning::HACK_DUR_TURRET_OVERCLOCK;
+                    turret.mode_timer = tuning::HACK_DUR_TURRET_OVERCLOCK * dur_mult;
                     hackable.active_hack = true;
                 }
             }
             HackVariant::CameraReveal => {
                 if let Ok((mut cam, _)) = targets.cameras.get_mut(req.target) {
                     cam.mode = Some(CameraHackMode::Reveal);
-                    cam.mode_timer = tuning::HACK_DUR_CAMERA_REVEAL;
+                    cam.mode_timer = tuning::HACK_DUR_CAMERA_REVEAL * dur_mult;
                     hackable.active_hack = true;
                 }
             }
             HackVariant::CameraDecoy => {
                 if let Ok((mut cam, _)) = targets.cameras.get_mut(req.target) {
                     cam.mode = Some(CameraHackMode::Decoy);
-                    cam.mode_timer = tuning::HACK_DUR_CAMERA_DECOY;
+                    cam.mode_timer = tuning::HACK_DUR_CAMERA_DECOY * dur_mult;
                     cam.decoy_pulse_timer = 0.0;
                     hackable.active_hack = true;
                 }
@@ -526,6 +535,7 @@ pub struct HackExecutionResources<'w, 's> {
     save: Res<'w, SaveData>,
     map: ResMut<'w, TileMap>,
     chains: ResMut<'w, ChainTracker>,
+    mods: Option<Res<'w, RunModifiers>>,
 }
 
 #[derive(SystemParam)]

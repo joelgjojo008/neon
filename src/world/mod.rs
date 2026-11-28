@@ -7,8 +7,9 @@ use crate::data::tuning;
 use crate::game_state::{ActiveRun, RunConfig};
 
 pub use objects::{
-    CameraHackMode, DoorNode, ElectricPanel, EnergyOrb, ExplosiveTank, SecurityCamera, Turret,
-    TurretHackMode, WorldObjectKind, WorldObjectSpawn,
+    BreachKeyPickup, CameraHackMode, DoorNode, ElectricPanel, EnergyOrb, ExplosiveTank,
+    ExtractionNode, RepairStation, RoomEntity, SectorGateNode, SecurityCamera, ShopTerminal,
+    Turret, TurretHackMode, UpgradeCache, WorldObjectKind, WorldObjectSpawn,
 };
 
 /// Logical tile types in the active arena / sector grid.
@@ -306,9 +307,16 @@ impl TileMap {
     }
 }
 
-/// Initializes the tile grid when entering an active run (procgen hooks in M4).
-pub fn setup_world_on_run_enter(cfg: Res<RunConfig>, mut map: ResMut<TileMap>) {
-    if !cfg.use_procgen {
+/// Initializes the tile grid when entering an active run (procedural 4-sector layout or M1 sandbox).
+pub fn setup_world_on_run_enter(
+    cfg: Res<RunConfig>,
+    mut map: ResMut<TileMap>,
+    mut facility: ResMut<crate::procedural::GeneratedFacility>,
+    mut session: ResMut<crate::game_state::RunSession>,
+) {
+    if cfg.use_procgen {
+        crate::procedural::init_facility_into_map(&cfg, &mut map, &mut facility, &mut session);
+    } else {
         *map = TileMap::build_m1_arena();
     }
 }
@@ -321,7 +329,7 @@ impl Plugin for WorldPlugin {
         app.init_resource::<TileMap>().add_systems(
             OnEnter(ActiveRun),
             (
-                setup_world_on_run_enter,
+                setup_world_on_run_enter.after(crate::app::init_run_streams_and_session),
                 objects::spawn_world_objects_from_map,
             )
                 .chain(),

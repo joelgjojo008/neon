@@ -24,8 +24,9 @@ use crate::player::{AimDirection, DashState, Player, PlayerInputState, PostHitGr
 use crate::save::SaveData;
 use crate::weapons::{LanceBeamEvent, WeaponFiredEvent};
 use crate::world::objects::{
-    CameraHackMode, DoorNode, ElectricPanel, EnergyOrb, ExplosiveTank, SecurityCamera, Turret,
-    TurretHackMode,
+    BreachKeyPickup, CameraHackMode, DoorNode, ElectricPanel, EnergyOrb, ExplosiveTank,
+    ExtractionNode, RepairStation, SectorGateNode, SecurityCamera, ShopTerminal, Turret,
+    TurretHackMode, UpgradeCache,
 };
 use crate::world::{TileKind, TileMap};
 
@@ -143,6 +144,12 @@ pub struct RenderAssetsBank {
     pub panel_active_mat: Handle<ColorMaterial>,
     pub tank_mesh: Handle<Mesh>,
     pub orb_mesh: Handle<Mesh>,
+    pub key_mesh: Handle<Mesh>,
+    pub terminal_mesh: Handle<Mesh>,
+    pub gate_mesh: Handle<Mesh>,
+    pub glass_mat: Handle<ColorMaterial>,
+    pub barrier_mat: Handle<ColorMaterial>,
+    pub key_mat: Handle<ColorMaterial>,
     pub violet_mat: Handle<ColorMaterial>,
     pub door_locked_mat: Handle<ColorMaterial>,
     pub door_open_mat: Handle<ColorMaterial>,
@@ -282,6 +289,16 @@ fn setup_camera_and_bank(
         panel_active_mat: color_mats.add(ColorMaterial::from_color(Palette::CYAN_HDR)),
         tank_mesh: meshes.add(Circle::new(13.0)),
         orb_mesh: meshes.add(RegularPolygon::new(5.5, 4)),
+        key_mesh: meshes.add(RegularPolygon::new(13.0, 4)),
+        terminal_mesh: meshes.add(RegularPolygon::new(17.0, 6)),
+        gate_mesh: meshes.add(Annulus::new(18.0, 25.0)),
+        glass_mat: color_mats.add(ColorMaterial::from_color(Color::srgba(
+            0.25, 0.85, 1.0, 0.35,
+        ))),
+        barrier_mat: color_mats.add(ColorMaterial::from_color(Color::srgb(0.55, 0.25, 0.14))),
+        key_mat: color_mats.add(ColorMaterial::from_color(LinearRgba::new(
+            3.2, 2.2, 0.2, 1.0,
+        ))),
         violet_mat: color_mats.add(ColorMaterial::from_color(Palette::VIOLET_HDR)),
         door_locked_mat: color_mats.add(ColorMaterial::from_color(Palette::MAGENTA_HDR)),
         door_open_mat: color_mats.add(ColorMaterial::from_color(Color::srgba(0.0, 0.9, 1.0, 0.20))),
@@ -399,22 +416,53 @@ fn sync_tile_map_visuals(
 
     for r in 0..map.height {
         for c in 0..map.width {
-            if map.get(c as isize, r as isize) == TileKind::Wall {
-                let p = map.grid_to_world(c, r);
-                commands.spawn((
-                    Mesh2d(bank.wall_edge_mesh.clone()),
-                    MeshMaterial2d(bank.wall_edge_mat.clone()),
-                    Transform::from_xyz(p.x, p.y, 1.0),
-                    MapVisualMarker,
-                    run_cleanup(),
-                ));
-                commands.spawn((
-                    Mesh2d(bank.wall_mesh.clone()),
-                    MeshMaterial2d(bank.wall_mat.clone()),
-                    Transform::from_xyz(p.x, p.y, 2.0),
-                    MapVisualMarker,
-                    run_cleanup(),
-                ));
+            let tile = map.get(c as isize, r as isize);
+            let p = map.grid_to_world(c, r);
+            match tile {
+                TileKind::Wall => {
+                    commands.spawn((
+                        Mesh2d(bank.wall_edge_mesh.clone()),
+                        MeshMaterial2d(bank.wall_edge_mat.clone()),
+                        Transform::from_xyz(p.x, p.y, 1.0),
+                        MapVisualMarker,
+                        run_cleanup(),
+                    ));
+                    commands.spawn((
+                        Mesh2d(bank.wall_mesh.clone()),
+                        MeshMaterial2d(bank.wall_mat.clone()),
+                        Transform::from_xyz(p.x, p.y, 2.0),
+                        MapVisualMarker,
+                        run_cleanup(),
+                    ));
+                }
+                TileKind::Barrier => {
+                    commands.spawn((
+                        Mesh2d(bank.wall_mesh.clone()),
+                        MeshMaterial2d(bank.barrier_mat.clone()),
+                        Transform::from_xyz(p.x, p.y, 2.0),
+                        MapVisualMarker,
+                        run_cleanup(),
+                    ));
+                }
+                TileKind::Glass => {
+                    commands.spawn((
+                        Mesh2d(bank.wall_mesh.clone()),
+                        MeshMaterial2d(bank.glass_mat.clone()),
+                        Transform::from_xyz(p.x, p.y, 2.0),
+                        MapVisualMarker,
+                        run_cleanup(),
+                    ));
+                }
+                TileKind::DoorClosed => {
+                    commands.spawn((
+                        Mesh2d(bank.wall_edge_mesh.clone()),
+                        MeshMaterial2d(bank.door_locked_mat.clone()),
+                        Transform::from_xyz(p.x, p.y, 4.0).with_scale(Vec3::new(0.85, 0.85, 1.0)),
+                        MapVisualMarker,
+                        run_cleanup(),
+                    ));
+                }
+                _ => {}
             }
         }
     }
@@ -429,6 +477,12 @@ struct AttachObjectMeshQueries<'w, 's> {
     tanks: Query<'w, 's, Entity, (With<ExplosiveTank>, Without<Mesh2d>)>,
     orbs: Query<'w, 's, Entity, (With<EnergyOrb>, Without<Mesh2d>)>,
     repairs: Query<'w, 's, Entity, (With<RepairPickup>, Without<Mesh2d>)>,
+    keys: Query<'w, 's, Entity, (With<BreachKeyPickup>, Without<Mesh2d>)>,
+    caches: Query<'w, 's, Entity, (With<UpgradeCache>, Without<Mesh2d>)>,
+    shops: Query<'w, 's, Entity, (With<ShopTerminal>, Without<Mesh2d>)>,
+    stations: Query<'w, 's, Entity, (With<RepairStation>, Without<Mesh2d>)>,
+    gates: Query<'w, 's, Entity, (With<SectorGateNode>, Without<Mesh2d>)>,
+    extracts: Query<'w, 's, Entity, (With<ExtractionNode>, Without<Mesh2d>)>,
 }
 
 fn attach_actor_meshes(
@@ -526,6 +580,42 @@ fn attach_actor_meshes(
         commands.entity(ent).insert((
             Mesh2d(bank.repair_mesh.clone()),
             MeshMaterial2d(bank.success_mat.clone()),
+        ));
+    }
+    for ent in &objects.keys {
+        commands.entity(ent).insert((
+            Mesh2d(bank.key_mesh.clone()),
+            MeshMaterial2d(bank.key_mat.clone()),
+        ));
+    }
+    for ent in &objects.caches {
+        commands.entity(ent).insert((
+            Mesh2d(bank.terminal_mesh.clone()),
+            MeshMaterial2d(bank.cyan_spark_mat.clone()),
+        ));
+    }
+    for ent in &objects.shops {
+        commands.entity(ent).insert((
+            Mesh2d(bank.terminal_mesh.clone()),
+            MeshMaterial2d(bank.success_mat.clone()),
+        ));
+    }
+    for ent in &objects.stations {
+        commands.entity(ent).insert((
+            Mesh2d(bank.terminal_mesh.clone()),
+            MeshMaterial2d(bank.orange_spark_mat.clone()),
+        ));
+    }
+    for ent in &objects.gates {
+        commands.entity(ent).insert((
+            Mesh2d(bank.gate_mesh.clone()),
+            MeshMaterial2d(bank.violet_mat.clone()),
+        ));
+    }
+    for ent in &objects.extracts {
+        commands.entity(ent).insert((
+            Mesh2d(bank.gate_mesh.clone()),
+            MeshMaterial2d(bank.key_mat.clone()),
         ));
     }
 }

@@ -12,6 +12,7 @@ use crate::game_state::ActiveRun;
 use crate::hacking::{BreachState, EnergyPool};
 use crate::player::{AimDirection, Player, PlayerInputState};
 use crate::save::SaveData;
+use crate::upgrades::RunModifiers;
 use crate::world::TileMap;
 use crate::world::objects::Turret;
 
@@ -169,6 +170,7 @@ pub struct WeaponStepCtx<'w, 's> {
     energy: ResMut<'w, EnergyPool>,
     combat_rng: ResMut<'w, CombatRng>,
     map: Res<'w, TileMap>,
+    mods: Option<Res<'w, RunModifiers>>,
     proj_writer: MessageWriter<'w, SpawnProjectileRequest>,
     fired_writer: MessageWriter<'w, WeaponFiredEvent>,
     lance_writer: MessageWriter<'w, LanceBeamEvent>,
@@ -185,6 +187,13 @@ pub fn update_player_weapons(
     let Ok((tf, aim, mut loadout)) = query.single_mut() else {
         return;
     };
+    let fire_rate_mult = ctx.mods.as_ref().map_or(1.0, |m| m.fire_rate_mult);
+    let crit_chance = ctx.mods.as_ref().map_or(0.0, |m| m.crit_chance);
+    let bonus_pierce = ctx.mods.as_ref().map_or(0, |m| m.bonus_pierce);
+    let pistol_charge_mult = ctx.mods.as_ref().map_or(1.0, |m| m.pistol_charge_mult);
+    let bonus_pellets = ctx.mods.as_ref().map_or(0, |m| m.bonus_pellets);
+    let knockback_mult = ctx.mods.as_ref().map_or(1.0, |m| m.knockback_mult);
+    let smg_cool_mult = ctx.mods.as_ref().map_or(1.0, |m| m.smg_cool_mult);
 
     loadout.swap_timer = (loadout.swap_timer - dt).max(0.0);
     loadout.fire_cooldown = (loadout.fire_cooldown - dt).max(0.0);
@@ -196,7 +205,8 @@ pub fn update_player_weapons(
     if !(loadout.active_weapon() == WeaponId::RapidSmg && ctx.input.fire_held)
         && loadout.smg_overheat_timer <= 0.0
     {
-        loadout.smg_heat = (loadout.smg_heat - tuning::SMG_HEAT_COOL_PER_SEC * dt).max(0.0);
+        loadout.smg_heat =
+            (loadout.smg_heat - tuning::SMG_HEAT_COOL_PER_SEC * smg_cool_mult * dt).max(0.0);
     }
 
     if let Some(slot) = ctx.input.weapon_slot_request.take()
@@ -222,15 +232,19 @@ pub fn update_player_weapons(
         WeaponId::PulsePistol => {
             if ctx.input.fire_held {
                 if !loadout.charging && loadout.fire_cooldown <= 0.0 {
+                    let is_crit = ctx.combat_rng.0.random_bool(crit_chance as f64);
                     fire_pistol_shot(
                         muzzle_pos,
                         aim.0,
                         false,
+                        is_crit,
+                        bonus_pierce,
+                        knockback_mult,
                         &spec,
                         &mut ctx.proj_writer,
                         &mut ctx.fired_writer,
                     );
-                    loadout.fire_cooldown = 1.0 / spec.fire_rate;
+                    loadout.fire_cooldown = 1.0 / (spec.fire_rate * fire_rate_mult);
                     loadout.charging = true;
                     loadout.charge_timer = 0.0;
                 } else if loadout.charging {
@@ -238,18 +252,21 @@ pub fn update_player_weapons(
                 }
             } else {
                 if loadout.charging
-                    && loadout.charge_timer >= tuning::PISTOL_CHARGE_TIME
+                    && loadout.charge_timer >= tuning::PISTOL_CHARGE_TIME * pistol_charge_mult
                     && loadout.fire_cooldown <= 0.0
                 {
                     fire_pistol_shot(
                         muzzle_pos,
                         aim.0,
                         true,
+                        true,
+                        bonus_pierce,
+                        knockback_mult,
                         &spec,
                         &mut ctx.proj_writer,
                         &mut ctx.fired_writer,
                     );
-                    loadout.fire_cooldown = 1.0 / spec.fire_rate;
+                    loadout.fire_cooldown = 1.0 / (spec.fire_rate * fire_rate_mult);
                 }
                 loadout.charging = false;
                 loadout.charge_timer = 0.0;
@@ -284,7 +301,7 @@ pub fn update_player_weapons(
 
             if ctx.input.fire_held && loadout.shotgun_shells > 0 && loadout.fire_cooldown <= 0.0 {
                 loadout.shotgun_shells -= 1;
-                loadout.fire_cooldown = 1.0 / spec.fire_rate;
+                loadout.fire_cooldown = 1.0 / (spec.fire_rate * fire_rate_mult);
                 if loadout.slug_mode {
                     ctx.proj_writer.write(SpawnProjectileRequest {
                         owner_faction: Faction::Player,
@@ -292,29 +309,35 @@ pub fn update_player_weapons(
                         vel: aim.0 * (spec.projectile_speed * 1.25),
                         radius: 7.0,
                         damage: tuning::SHOTGUN_PELLET_DAMAGE * tuning::SHOTGUN_PELLETS as f32,
-                        knockback: tuning::SHOTGUN_KNOCKBACK * 1.3,
-                        pierce: 1,
+                        knockback: tuning::SHOTGUN_KNOCKBACK * 1.3 * knockback_mult,
+                        pierce: 1 + bonus_pierce,
                         lifetime: 0.9,
                         is_crit: true,
                         is_charged: false,
                     });
                 } else {
+                    let pellets = tuning::SHOTGUN_PELLETS + bonus_pellets;
                     let half_spread = tuning::SHOTGUN_SPREAD_DEG.to_radians() * 0.5;
-                    for i in 0..tuning::SHOTGUN_PELLETS {
-                        let t = i as f32 / (tuning::SHOTGUN_PELLETS - 1) as f32;
+                    for i in 0..pellets {
+                        let t = i as f32 / (pellets - 1).max(1) as f32;
                         let base_ang = (t * 2.0 - 1.0) * half_spread;
                         let jitter = ctx.combat_rng.0.random_range(-0.04f32..=0.04);
                         let dir = Vec2::from_angle(base_ang + jitter).rotate(aim.0);
+                        let is_crit = ctx.combat_rng.0.random_bool(crit_chance as f64);
                         ctx.proj_writer.write(SpawnProjectileRequest {
                             owner_faction: Faction::Player,
                             pos: muzzle_pos,
                             vel: dir * spec.projectile_speed,
                             radius: spec.radius,
-                            damage: tuning::SHOTGUN_PELLET_DAMAGE,
-                            knockback: tuning::SHOTGUN_KNOCKBACK,
-                            pierce: 0,
+                            damage: if is_crit {
+                                tuning::SHOTGUN_PELLET_DAMAGE * 2.0
+                            } else {
+                                tuning::SHOTGUN_PELLET_DAMAGE
+                            },
+                            knockback: tuning::SHOTGUN_KNOCKBACK * knockback_mult,
+                            pierce: bonus_pierce,
                             lifetime: 0.45,
-                            is_crit: false,
+                            is_crit,
                             is_charged: false,
                         });
                     }
@@ -334,9 +357,9 @@ pub fn update_player_weapons(
                     // Perfect vent clears overheat lock and grants fire-rate boost (§5.4)!
                     loadout.smg_overheat_timer = 0.0;
                     loadout.smg_heat = 0.0;
-                    loadout.smg_vent_buff_timer = 2.5;
+                    loadout.smg_vent_buff_timer = 2.5 * smg_cool_mult;
                 } else if loadout.smg_heat > 0.1 && loadout.smg_overheat_timer <= 0.0 {
-                    loadout.smg_heat = (loadout.smg_heat - 0.45).max(0.0);
+                    loadout.smg_heat = (loadout.smg_heat - 0.45 * smg_cool_mult).max(0.0);
                 }
             }
             if loadout.smg_overheat_timer <= 0.0
@@ -344,23 +367,28 @@ pub fn update_player_weapons(
                 && loadout.fire_cooldown <= 0.0
             {
                 let rate = if loadout.smg_vent_buff_timer > 0.0 {
-                    spec.fire_rate * 1.35
+                    spec.fire_rate * 1.35 * fire_rate_mult
                 } else {
-                    spec.fire_rate
+                    spec.fire_rate * fire_rate_mult
                 };
                 loadout.fire_cooldown = 1.0 / rate;
                 let spread = ctx.combat_rng.0.random_range(-0.08f32..=0.08);
                 let dir = Vec2::from_angle(spread).rotate(aim.0);
+                let is_crit = ctx.combat_rng.0.random_bool(crit_chance as f64);
                 ctx.proj_writer.write(SpawnProjectileRequest {
                     owner_faction: Faction::Player,
                     pos: muzzle_pos,
                     vel: dir * spec.projectile_speed,
                     radius: spec.radius,
-                    damage: spec.damage,
-                    knockback: 22.0,
-                    pierce: 0,
+                    damage: if is_crit {
+                        spec.damage * 2.0
+                    } else {
+                        spec.damage
+                    },
+                    knockback: 22.0 * knockback_mult,
+                    pierce: bonus_pierce,
                     lifetime: 0.85,
-                    is_crit: false,
+                    is_crit,
                     is_charged: false,
                 });
                 ctx.fired_writer.write(WeaponFiredEvent {
@@ -371,8 +399,29 @@ pub fn update_player_weapons(
                 });
                 loadout.smg_heat = (loadout.smg_heat + tuning::SMG_HEAT_PER_SHOT).min(1.0);
                 if loadout.smg_heat >= 1.0 {
-                    loadout.smg_overheat_timer = tuning::SMG_OVERHEAT_LOCK;
+                    loadout.smg_overheat_timer = tuning::SMG_OVERHEAT_LOCK
+                        + if loadout.overheat_explosion { 0.4 } else { 0.0 };
                     loadout.smg_perfect_vent_timer = tuning::SMG_PERFECT_VENT_WINDOW;
+                    if loadout.overheat_explosion {
+                        let p_pos = tf.translation.truncate();
+                        for (ent, t_tf, _, &t_fac, _, _, hp_opt) in &ctx.lance_targets {
+                            if t_fac == Faction::Enemy
+                                && !hp_opt.is_some_and(Health::is_dead)
+                                && t_tf.translation.truncate().distance(p_pos) <= 130.0
+                            {
+                                ctx.damage_writer.write(DamageEvent {
+                                    target: ent,
+                                    amount: 50.0,
+                                    source_pos: p_pos,
+                                    knockback: 220.0,
+                                    is_crit: true,
+                                    pierce_shield: false,
+                                    attacker_faction: Faction::Player,
+                                    cause_label: "Volatile Thermal Vent",
+                                });
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -473,23 +522,29 @@ fn fire_energy_lance(start: Vec2, dir: Vec2, loadout: &mut WeaponLoadout, ctx: &
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fire_pistol_shot(
     pos: Vec2,
     dir: Vec2,
     charged: bool,
+    is_crit: bool,
+    bonus_pierce: u32,
+    knockback_mult: f32,
     spec: &WeaponSpec,
     proj_writer: &mut MessageWriter<SpawnProjectileRequest>,
     fired_writer: &mut MessageWriter<WeaponFiredEvent>,
 ) {
-    let dmg = if charged {
+    let base_dmg = if charged {
         spec.damage * tuning::PISTOL_CHARGE_MULT
+    } else if is_crit {
+        spec.damage * 2.0
     } else {
         spec.damage
     };
     let pierce = if charged {
-        tuning::PISTOL_CHARGE_PIERCE
+        tuning::PISTOL_CHARGE_PIERCE + bonus_pierce
     } else {
-        0
+        bonus_pierce
     };
     let radius = if charged {
         spec.radius * 1.45
@@ -502,11 +557,11 @@ fn fire_pistol_shot(
         pos,
         vel: dir.normalize_or_zero() * spec.projectile_speed,
         radius,
-        damage: dmg,
-        knockback: if charged { 140.0 } else { 40.0 },
+        damage: base_dmg,
+        knockback: (if charged { 140.0 } else { 40.0 }) * knockback_mult,
         pierce,
         lifetime: tuning::PISTOL_PROJECTILE_LIFETIME,
-        is_crit: charged,
+        is_crit: charged || is_crit,
         is_charged: charged,
     });
     fired_writer.write(WeaponFiredEvent {

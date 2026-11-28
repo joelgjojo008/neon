@@ -8,7 +8,7 @@ use crate::combat::{
 };
 use crate::data::enemies::{EnemyParams, EnemyType};
 use crate::data::tuning;
-use crate::game_state::{ActiveRun, RunSession, run_cleanup};
+use crate::game_state::{ActiveRun, RunConfig, RunSession, run_cleanup};
 use crate::hacking::{
     ChainKind, ChainTracker, EnemyHackMode, HackTargetKind, Hackable, HackedEnemyState, Staggered,
     TraceAlertEvent,
@@ -16,7 +16,7 @@ use crate::hacking::{
 use crate::player::Player;
 use crate::weapons::WeaponFiredEvent;
 use crate::world::TileMap;
-use crate::world::objects::ElectricPanel;
+use crate::world::objects::{ElectricPanel, RoomEntity};
 
 pub mod nav;
 use nav::{NavPath, compute_grid_path};
@@ -198,6 +198,7 @@ pub fn spawn_enemy_with_role(
             Health::new(params.max_hp, params.max_shield),
             ColliderRadius(params.radius),
             Transform::from_translation(pos.extend(9.0)),
+            RoomEntity,
             run_cleanup(),
         ))
         .id()
@@ -263,6 +264,7 @@ pub fn handle_enemy_death_effects(
             commands.spawn((
                 RepairPickup { heal_amount: 20.0 },
                 Transform::from_translation((ev.pos + Vec2::new(10.0, 0.0)).extend(6.0)),
+                RoomEntity,
                 run_cleanup(),
             ));
         }
@@ -934,11 +936,15 @@ fn follow_or_recompute_nav(
     nav.waypoints.get(nav.next_idx).copied().unwrap_or(dest)
 }
 
-/// Updates room objective text when all hostile enemies in the room are defeated.
+/// Updates room objective text when all hostile enemies in the room are defeated (sandbox mode).
 pub fn update_m1_room_clear_status(
+    cfg: Res<RunConfig>,
     enemies: Query<(&Enemy, &Faction)>,
     mut session: ResMut<RunSession>,
 ) {
+    if cfg.use_procgen {
+        return;
+    }
     let hostile_count = enemies
         .iter()
         .filter(|(_, f)| **f == Faction::Enemy)

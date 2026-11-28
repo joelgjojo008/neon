@@ -536,7 +536,7 @@ fn all_remaining_chain_reactions_1_3_4_5() {
         let enemy_pos = cam_pos + Vec2::new(40.0, -90.0);
         let target_e = {
             let mut cmds = app.world_mut().commands();
-            spawn_enemy_entity(&mut cmds, enemy_pos, EnemyType::Tank)
+            spawn_enemy_entity(&mut cmds, enemy_pos, EnemyType::Hunter)
         };
         step_frames(&mut app, 1);
         {
@@ -553,7 +553,7 @@ fn all_remaining_chain_reactions_1_3_4_5() {
         });
         step_frames(&mut app, 3);
 
-        // Fire a charged precision shot at the revealed Tank (HP 140)
+        // Fire a charged precision shot at the revealed target (Hunter, unarmored)
         let hp_before = app.world().get::<Health>(target_e).unwrap().current;
         app.world_mut().write_message(SpawnProjectileRequest {
             owner_faction: Faction::Player,

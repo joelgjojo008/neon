@@ -8,9 +8,44 @@ use crate::combat::{
 use crate::data::tuning;
 use crate::enemies::Enemy;
 use crate::game_state::run_cleanup;
-use crate::hacking::{EnergyPool, HackTargetKind, Hackable, Revealed};
+use crate::hacking::{EnergyPool, HackTargetKind, Hackable, Revealed, Staggered};
 use crate::player::Player;
+use crate::upgrades::RunModifiers;
 use crate::world::{TileKind, TileMap};
+
+/// Marker placed on entities scoped to the currently loaded room (despawned on room change).
+#[derive(Component, Debug, Default, Clone, Copy)]
+pub struct RoomEntity;
+
+/// Collectible Breach Key granting access through a Sector Gate (§3 / §7).
+#[derive(Component, Debug, Default, Clone)]
+pub struct BreachKeyPickup;
+
+/// Interactive upgrade terminal cache in Treasure/cleared chambers (§8).
+#[derive(Component, Debug, Default, Clone)]
+pub struct UpgradeCache {
+    pub claimed: bool,
+}
+
+/// Interactive shop terminal accepting Data Fragments in-run (§3 / §8).
+#[derive(Component, Debug, Clone)]
+pub struct ShopTerminal {
+    pub uses_left: u8,
+}
+
+/// Interactive repair station restoring HP & Energy once per room (§3).
+#[derive(Component, Debug, Default, Clone)]
+pub struct RepairStation {
+    pub used: bool,
+}
+
+/// Sector Gate terminal leading to the next facility sector (§3).
+#[derive(Component, Debug, Default, Clone)]
+pub struct SectorGateNode;
+
+/// Early or post-boss extraction uplink banking 100% of fragments (§3 / §10).
+#[derive(Component, Debug, Default, Clone)]
+pub struct ExtractionNode;
 
 /// Turret hack states (§4.3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,7 +161,12 @@ pub struct EnergyOrb {
 
 /// Spawns world interactive hackables declared by `TileMap.object_spawns`.
 pub fn spawn_world_objects_from_map(mut commands: Commands, map: Res<TileMap>) {
-    for spawn in &map.object_spawns {
+    spawn_object_spawns(&mut commands, &map.object_spawns);
+}
+
+/// Spawns interactive facility objects from a slice of `WorldObjectSpawn` descriptors.
+pub fn spawn_object_spawns(commands: &mut Commands, spawns: &[WorldObjectSpawn]) {
+    for spawn in spawns {
         match spawn.kind {
             WorldObjectKind::Turret { facing } => {
                 commands.spawn((
@@ -137,6 +177,7 @@ pub fn spawn_world_objects_from_map(mut commands: Commands, map: Res<TileMap>) {
                     Hackable::new(HackTargetKind::Turret, tuning::HACK_COST_TURRET),
                     ColliderRadius(16.0),
                     Transform::from_translation(spawn.pos.extend(8.0)),
+                    RoomEntity,
                     run_cleanup(),
                 ));
             }
@@ -148,6 +189,7 @@ pub fn spawn_world_objects_from_map(mut commands: Commands, map: Res<TileMap>) {
                     },
                     Hackable::new(HackTargetKind::Camera, tuning::HACK_COST_CAMERA),
                     Transform::from_translation(spawn.pos.extend(11.0)),
+                    RoomEntity,
                     run_cleanup(),
                 ));
             }
@@ -164,6 +206,7 @@ pub fn spawn_world_objects_from_map(mut commands: Commands, map: Res<TileMap>) {
                     },
                     Hackable::new(HackTargetKind::Door, tuning::HACK_COST_DOOR),
                     Transform::from_translation(spawn.pos.extend(7.0)),
+                    RoomEntity,
                     run_cleanup(),
                 ));
             }
@@ -176,6 +219,7 @@ pub fn spawn_world_objects_from_map(mut commands: Commands, map: Res<TileMap>) {
                     },
                     Hackable::new(HackTargetKind::Environment, tuning::HACK_COST_ENVIRONMENT),
                     Transform::from_translation(spawn.pos.extend(3.0)),
+                    RoomEntity,
                     run_cleanup(),
                 ));
             }
@@ -187,6 +231,55 @@ pub fn spawn_world_objects_from_map(mut commands: Commands, map: Res<TileMap>) {
                     ColliderRadius(15.0),
                     Hackable::new(HackTargetKind::Environment, tuning::HACK_COST_ENVIRONMENT),
                     Transform::from_translation(spawn.pos.extend(8.0)),
+                    RoomEntity,
+                    run_cleanup(),
+                ));
+            }
+            WorldObjectKind::BreachKey => {
+                commands.spawn((
+                    BreachKeyPickup,
+                    Transform::from_translation(spawn.pos.extend(8.0)),
+                    RoomEntity,
+                    run_cleanup(),
+                ));
+            }
+            WorldObjectKind::UpgradeCache => {
+                commands.spawn((
+                    UpgradeCache { claimed: false },
+                    Transform::from_translation(spawn.pos.extend(7.0)),
+                    RoomEntity,
+                    run_cleanup(),
+                ));
+            }
+            WorldObjectKind::ShopTerminal => {
+                commands.spawn((
+                    ShopTerminal { uses_left: 3 },
+                    Transform::from_translation(spawn.pos.extend(7.0)),
+                    RoomEntity,
+                    run_cleanup(),
+                ));
+            }
+            WorldObjectKind::RepairStation => {
+                commands.spawn((
+                    RepairStation { used: false },
+                    Transform::from_translation(spawn.pos.extend(7.0)),
+                    RoomEntity,
+                    run_cleanup(),
+                ));
+            }
+            WorldObjectKind::SectorGate => {
+                commands.spawn((
+                    SectorGateNode,
+                    Transform::from_translation(spawn.pos.extend(7.0)),
+                    RoomEntity,
+                    run_cleanup(),
+                ));
+            }
+            WorldObjectKind::ExtractionNode => {
+                commands.spawn((
+                    ExtractionNode,
+                    Transform::from_translation(spawn.pos.extend(7.0)),
+                    RoomEntity,
                     run_cleanup(),
                 ));
             }
@@ -218,6 +311,12 @@ pub enum WorldObjectKind {
         group_id: u8,
     },
     CoolantTank,
+    BreachKey,
+    UpgradeCache,
+    ShopTerminal,
+    RepairStation,
+    SectorGate,
+    ExtractionNode,
 }
 
 type TurretEnemyTuple<'a> = (&'a Transform, &'a Faction, &'a Health);
@@ -406,11 +505,15 @@ pub fn step_doors(
 /// Steps energized electric floor panels and deals arc damage to hostiles standing on them.
 pub fn step_electric_panels(
     time: Res<Time>,
+    mut commands: Commands,
+    mods: Option<Res<RunModifiers>>,
     mut panels: Query<(&mut ElectricPanel, &mut Hackable, &Transform)>,
     enemies: Query<(Entity, &Transform, &Health), With<Enemy>>,
     mut damage_writer: MessageWriter<DamageEvent>,
 ) {
     let dt = time.delta_secs();
+    let dmg_mult = mods.as_ref().map_or(1.0, |m| m.panel_damage_mult);
+    let stagger_hits = mods.as_ref().is_some_and(|m| m.panel_stagger);
     for (mut panel, mut hackable, tf) in &mut panels {
         if panel.active_timer <= 0.0 {
             continue;
@@ -431,7 +534,7 @@ pub fn step_electric_panels(
                 if e_tf.translation.truncate().distance(p_pos) <= tuning::TILE_SIZE * 0.72 {
                     damage_writer.write(DamageEvent {
                         target: e_ent,
-                        amount: 24.0,
+                        amount: 24.0 * dmg_mult,
                         source_pos: p_pos,
                         knockback: 45.0,
                         is_crit: true,
@@ -439,6 +542,9 @@ pub fn step_electric_panels(
                         attacker_faction: Faction::Player,
                         cause_label: "Electric Floor Arc",
                     });
+                    if stagger_hits {
+                        commands.entity(e_ent).insert(Staggered { remaining: 1.2 });
+                    }
                 }
             }
         }
@@ -471,6 +577,7 @@ pub fn spawn_energy_orbs_on_deaths(
         commands.spawn((
             EnergyOrb { amount, age: 0.0 },
             Transform::from_translation(ev.pos.extend(6.0)),
+            RoomEntity,
             run_cleanup(),
         ));
     }
@@ -480,6 +587,7 @@ pub fn spawn_energy_orbs_on_deaths(
 pub fn collect_energy_orbs(
     time: Res<Time>,
     mut commands: Commands,
+    mods: Option<Res<RunModifiers>>,
     mut energy: ResMut<EnergyPool>,
     player_q: Query<&Transform, With<Player>>,
     mut orbs: Query<(Entity, &mut Transform, &mut EnergyOrb), Without<Player>>,
@@ -489,13 +597,16 @@ pub fn collect_energy_orbs(
         return;
     };
     let p_pos = p_tf.translation.truncate();
+    let pickup_mult = mods
+        .as_ref()
+        .map_or(1.0, |m| if m.room_clear_heal > 0.0 { 1.15 } else { 1.0 });
 
     for (ent, mut o_tf, mut orb) in &mut orbs {
         orb.age += dt;
         let o_pos = o_tf.translation.truncate();
         let dist = p_pos.distance(o_pos);
         if dist <= 34.0 {
-            energy.current = (energy.current + orb.amount).min(energy.max);
+            energy.current = (energy.current + orb.amount * pickup_mult).min(energy.max);
             commands.entity(ent).despawn();
         } else if dist <= 130.0 {
             let dir = (p_pos - o_pos).normalize_or_zero();

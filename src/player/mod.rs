@@ -6,6 +6,7 @@ use crate::combat::{ColliderRadius, Faction, Health, Projectile};
 use crate::data::tuning;
 use crate::game_state::{ActiveRun, GameState, run_cleanup};
 use crate::hacking::EnergyPool;
+use crate::upgrades::RunModifiers;
 use crate::world::TileMap;
 
 /// Marker component for the player entity.
@@ -195,12 +196,16 @@ pub fn move_player(
     time: Res<Time>,
     mut input: ResMut<PlayerInputState>,
     map: Res<TileMap>,
+    mods: Option<Res<RunModifiers>>,
     mut query: Query<PlayerMoveTuple, With<Player>>,
 ) {
     let dt = time.delta_secs();
     let Ok((mut tf, mut vel, mut aim, mut dash, mut grace, radius)) = query.single_mut() else {
         return;
     };
+    let dash_cd_mult = mods.as_ref().map_or(1.0, |m| m.dash_cd_mult);
+    let dash_iframe_bonus = mods.as_ref().map_or(0.0, |m| m.dash_iframe_bonus);
+    let speed_mult = mods.as_ref().map_or(1.0, |m| m.move_speed_mult);
 
     grace.remaining = (grace.remaining - dt).max(0.0);
     dash.cooldown_remaining = (dash.cooldown_remaining - dt).max(0.0);
@@ -231,8 +236,8 @@ pub fn move_player(
         };
         dash.dir = dash_dir;
         dash.active_remaining = tuning::PLAYER_DASH_DURATION;
-        dash.iframe_remaining = tuning::PLAYER_DASH_IFRAMES;
-        dash.cooldown_remaining = tuning::PLAYER_DASH_COOLDOWN;
+        dash.iframe_remaining = tuning::PLAYER_DASH_IFRAMES + dash_iframe_bonus;
+        dash.cooldown_remaining = tuning::PLAYER_DASH_COOLDOWN * dash_cd_mult;
         dash.buffer_remaining = 0.0;
         dash.near_miss_awarded = false;
     }
@@ -241,7 +246,7 @@ pub fn move_player(
         dash.active_remaining = (dash.active_remaining - dt).max(0.0);
         vel.0 = dash.dir * tuning::PLAYER_DASH_SPEED;
     } else {
-        let target_vel = input.move_axis.normalize_or_zero() * tuning::PLAYER_SPEED;
+        let target_vel = input.move_axis.normalize_or_zero() * (tuning::PLAYER_SPEED * speed_mult);
         let diff = target_vel - vel.0;
         let rate = if target_vel.length_squared() > 0.0 {
             tuning::PLAYER_ACCEL

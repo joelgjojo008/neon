@@ -53,7 +53,7 @@ impl Default for RunConfig {
         Self {
             seed: 0x4E45_4F4E_0000_0001,
             seed_label: "NEON-01".to_owned(),
-            use_procgen: false,
+            use_procgen: true,
             escalation_level: 0,
             headless_bot: false,
         }
@@ -72,6 +72,8 @@ pub struct RunSession {
     pub hacks_performed: u32,
     pub max_chain: u32,
     pub rooms_cleared: u32,
+    pub rooms_visited: u32,
+    pub portal_cooldown: f32,
     pub fragments_earned: u64,
     pub elapsed_secs: f32,
     pub has_breach_key: bool,

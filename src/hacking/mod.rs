@@ -9,6 +9,7 @@ use crate::enemies::{AiState, Enemy};
 use crate::game_state::{ActiveRun, GameState};
 use crate::player::{Player, PlayerInputState};
 use crate::save::SaveData;
+use crate::upgrades::RunModifiers;
 use crate::world::TileMap;
 use crate::world::objects::{DoorNode, SecurityCamera};
 
@@ -346,6 +347,7 @@ struct HackingDecayContext<'w, 's> {
     enemies: Query<'w, 's, (&'static Enemy, &'static Faction)>,
     revealed: Query<'w, 's, (Entity, &'static mut Revealed)>,
     staggered: Query<'w, 's, (Entity, &'static mut Staggered)>,
+    mods: Option<Res<'w, RunModifiers>>,
 }
 
 fn regen_energy_and_decay_trace(
@@ -355,11 +357,13 @@ fn regen_energy_and_decay_trace(
     mut chain_writer: MessageWriter<ChainReactionEvent>,
 ) {
     let dt = time.delta_secs();
+    let regen_bonus = ctx.mods.as_ref().map_or(0.0, |m| m.energy_regen_bonus);
     if ctx.energy.regen_pause > 0.0 {
         ctx.energy.regen_pause = (ctx.energy.regen_pause - dt).max(0.0);
     } else {
-        ctx.energy.current =
-            (ctx.energy.current + tuning::ENERGY_REGEN_PER_SEC * dt).min(ctx.energy.max);
+        ctx.energy.current = (ctx.energy.current
+            + (tuning::ENERGY_REGEN_PER_SEC + regen_bonus) * dt)
+            .min(ctx.energy.max);
     }
 
     let in_combat = ctx.enemies.iter().any(|(e, f)| {
@@ -426,6 +430,7 @@ struct BreachScanQueries<'w, 's> {
         ),
     >,
     sec_cams: Query<'w, 's, (&'static SecurityCamera, &'static Transform)>,
+    mods: Option<Res<'w, RunModifiers>>,
 }
 
 /// Real-time Breach Mode controller: handles `Q`/`RMB` slow-mo, candidate scanning, `Tab`/`1-3`/click selection.
@@ -437,6 +442,8 @@ fn update_breach_mode_realtime(
     mut fail_writer: MessageWriter<HackFailedEvent>,
 ) {
     let real_dt = inputs.real_time.delta_secs();
+    let extra_breach_dur = scan.mods.as_ref().map_or(0.0, |m| m.breach_duration_bonus);
+    let cd_reduction = scan.mods.as_ref().map_or(0.0, |m| m.breach_cd_reduction);
     breach.cooldown_remaining = (breach.cooldown_remaining - real_dt).max(0.0);
     if let Some((_, ref mut timer)) = breach.status_banner {
         *timer -= real_dt;
@@ -500,11 +507,11 @@ fn update_breach_mode_realtime(
         if esc_hw
             || q_pressed
             || rmb_released
-            || breach.real_timer >= tuning::BREACH_MAX_REAL_DURATION
+            || breach.real_timer >= (tuning::BREACH_MAX_REAL_DURATION + extra_breach_dur)
         {
             breach.active = false;
             breach.held_via_rmb = false;
-            breach.cooldown_remaining = tuning::BREACH_COOLDOWN;
+            breach.cooldown_remaining = (tuning::BREACH_COOLDOWN - cd_reduction).max(0.5);
             inputs.virt_time.set_relative_speed(1.0);
             return;
         }
@@ -515,8 +522,12 @@ fn update_breach_mode_realtime(
     }
 
     // Refresh live Breach Mode candidate list.
-    let max_range =
-        tuning::HACK_RANGE * (1.0 + f32::from(scan.save.meta_upgrades.hack_range_tier) * 0.08);
+    let max_range = tuning::HACK_RANGE
+        + scan.mods.as_ref().map_or(
+            f32::from(scan.save.meta_upgrades.hack_range_tier) * 25.0,
+            |m| m.hack_range_bonus,
+        );
+    let cost_mult = scan.mods.as_ref().map_or(1.0, |m| m.hack_cost_mult);
     let active_relays: Vec<(&SecurityCamera, Vec2)> = scan
         .sec_cams
         .iter()
@@ -529,12 +540,13 @@ fn update_breach_mode_realtime(
         let pos = tf.translation.truncate();
         let door_open = door_opt.is_some_and(|d| d.is_open);
         let variants = effects::variants_for_kind(h.kind, door_open);
-        let first_cost = effects::compute_effective_cost(
+        let first_cost = (effects::compute_effective_cost(
             variants
                 .first()
                 .map_or(h.base_cost, |v| effects::cost_and_trace_for_variant(*v).0),
             scan.trace.current,
-        );
+        ) * cost_mult)
+            .round();
         let has_relay = effects::has_los_or_camera_relay(
             player_pos,
             pos,

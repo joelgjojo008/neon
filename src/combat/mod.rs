@@ -10,6 +10,7 @@ use crate::data::tuning;
 use crate::game_state::{ActiveRun, GameState, RunOutcome, RunSession, run_cleanup};
 use crate::hacking::{ChainKind, ChainTracker, Revealed};
 use crate::player::{DashState, Player, PostHitGrace};
+use crate::upgrades::RunModifiers;
 use crate::world::TileMap;
 
 /// Combat allegiance used for projectile hit filtering and friendly fire rules.
@@ -368,6 +369,7 @@ pub struct DamageOutcomeCtx<'w> {
     combat_rng: ResMut<'w, CombatRng>,
     map: Res<'w, TileMap>,
     chains: ResMut<'w, ChainTracker>,
+    mods: Option<Res<'w, RunModifiers>>,
 }
 
 /// Applies `DamageEvent`s respecting player dash i-frames and post-hit grace, and emits `HitEvent`/`DeathEvent`.
@@ -404,6 +406,20 @@ pub fn apply_damage_events(
 
         let pos = tf.translation.truncate();
         let mut remaining_dmg = ev.amount.max(0.0);
+        if faction == Faction::Player
+            && let Some(mods) = ctx.mods.as_ref()
+        {
+            remaining_dmg *= mods.incoming_damage_mult;
+        }
+        if ev.attacker_faction == Faction::Player
+            && faction != Faction::Player
+            && let Some(mods) = ctx.mods.as_ref()
+        {
+            remaining_dmg *= mods.weapon_damage_mult;
+            if hp.shield > 0.0 {
+                remaining_dmg *= mods.shield_armor_bonus_mult;
+            }
+        }
 
         // Tank 70% frontal armor mitigation (§6.4 / §15).
         if let Some(enemy) = enemy_opt {
@@ -492,16 +508,18 @@ pub struct RepairPickup {
 
 fn collect_repair_pickups(
     mut commands: Commands,
+    mods: Option<Res<RunModifiers>>,
     mut player_q: Query<(&Transform, &mut Health), With<Player>>,
     pickups: Query<(Entity, &Transform, &RepairPickup), Without<Player>>,
 ) {
     let Ok((p_tf, mut hp)) = player_q.single_mut() else {
         return;
     };
+    let heal_mult = mods.as_ref().map_or(1.0, |m| m.healing_mult);
     let p_pos = p_tf.translation.truncate();
     for (ent, tf, patch) in &pickups {
         if tf.translation.truncate().distance(p_pos) <= 34.0 && hp.current < hp.max {
-            hp.current = (hp.current + patch.heal_amount).min(hp.max);
+            hp.current = (hp.current + patch.heal_amount * heal_mult).min(hp.max);
             commands.entity(ent).despawn();
         }
     }

@@ -10,13 +10,19 @@ use crate::audio::{AudioBank, play_sfx};
 use crate::combat::Health;
 use crate::data::palette::Palette;
 use crate::data::tuning;
+use crate::data::upgrades::{Rarity, UpgradeDef};
 use crate::data::weapons::WeaponSpec;
 use crate::effects::CameraTrauma;
-use crate::game_state::{ActiveRun, GameState, RunConfig, RunSession};
+use crate::game_state::{ActiveRun, GameState, RunConfig, RunSession, hash_seed_str};
 use crate::hacking::{BreachState, ChainReactionEvent, ChainTracker, EnergyPool, TraceMeter};
 use crate::player::{DashState, Player};
+use crate::procedural::{GeneratedFacility, RoomType};
 use crate::save::SaveData;
+use crate::upgrades::{
+    AppliedUpgrades, RerollUpgradeRequest, UpgradeChosenEvent, UpgradeOfferState,
+};
 use crate::weapons::WeaponLoadout;
+use crate::world::objects::{ExtractionNode, RepairStation, SectorGateNode, ShopTerminal};
 
 #[derive(Component, Clone, Copy)]
 enum HudLabel {
@@ -32,6 +38,18 @@ enum HudLabel {
     BreachTitle,
     BreachOptions,
 }
+
+#[derive(Component)]
+struct MenuSeedLabel;
+
+#[derive(Component)]
+struct MenuModeLabel;
+
+#[derive(Component, Clone, Copy)]
+struct MinimapCell(usize);
+
+#[derive(Component)]
+struct UpgradeOverlayRoot;
 
 #[derive(Component, Clone, Copy)]
 enum HudBar {
@@ -140,16 +158,32 @@ fn setup_menu_ui(mut commands: Commands, cfg: Res<RunConfig>) {
                 },
             ));
             root.spawn((
-                Text::new(format!("SEED: {}", cfg.seed_label)),
-                TextFont::from_font_size(FontSize::Px(14.0)),
+                MenuSeedLabel,
+                Text::new(format!("SEED [TYPE TO EDIT]: {}", cfg.seed_label)),
+                TextFont::from_font_size(FontSize::Px(15.0)),
                 TextColor(Palette::VIOLET),
                 Node {
-                    margin: UiRect::bottom(Val::Px(20.0)),
+                    margin: UiRect::bottom(Val::Px(8.0)),
+                    ..default()
+                },
+            ));
+            root.spawn((
+                MenuModeLabel,
+                Text::new(if cfg.use_procgen {
+                    "MODE [M]: SECTOR CAMPAIGN (4 SECTORS + BOSS)"
+                } else {
+                    "MODE [M]: SANDBOX ARENA"
+                }),
+                TextFont::from_font_size(FontSize::Px(13.0)),
+                TextColor(Palette::TEXT_MUTED),
+                Node {
+                    margin: UiRect::bottom(Val::Px(18.0)),
                     ..default()
                 },
             ));
 
             let start_btn = spawn_styled_button(root, "JACK IN [ENTER]", Palette::CYAN, 260.0);
+            let mode_btn = spawn_styled_button(root, "TOGGLE MODE [M]", Palette::VIOLET, 260.0);
             let quit_btn = spawn_styled_button(root, "DISCONNECT [ESC]", Palette::MAGENTA, 260.0);
 
             root.commands().entity(start_btn).observe(
@@ -165,6 +199,11 @@ fn setup_menu_ui(mut commands: Commands, cfg: Res<RunConfig>) {
                     next.set_if_different(GameState::Playing);
                 },
             );
+            root.commands().entity(mode_btn).observe(
+                |_: On<Activate>, mut cfg: ResMut<RunConfig>| {
+                    cfg.use_procgen = !cfg.use_procgen;
+                },
+            );
             root.commands().entity(quit_btn).observe(
                 |_: On<Activate>, mut exit: MessageWriter<AppExit>| {
                     exit.write(AppExit::Success);
@@ -175,16 +214,86 @@ fn setup_menu_ui(mut commands: Commands, cfg: Res<RunConfig>) {
 
 fn handle_menu_keys(
     keys: Option<Res<ButtonInput<KeyCode>>>,
+    mut cfg: ResMut<RunConfig>,
+    mut seed_q: Query<&mut Text, (With<MenuSeedLabel>, Without<MenuModeLabel>)>,
+    mut mode_q: Query<&mut Text, (With<MenuModeLabel>, Without<MenuSeedLabel>)>,
     mut next: ResMut<NextState<GameState>>,
     mut exit: MessageWriter<AppExit>,
 ) {
     let Some(keys) = keys else {
         return;
     };
-    if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::Space) {
+    if keys.just_pressed(KeyCode::Enter) {
         next.set_if_different(GameState::Playing);
     } else if keys.just_pressed(KeyCode::Escape) {
         exit.write(AppExit::Success);
+    } else if keys.just_pressed(KeyCode::KeyM) {
+        cfg.use_procgen = !cfg.use_procgen;
+    } else {
+        // Live alphanumeric seed input (`A-Z`, `0-9`, `-`, `Backspace`).
+        if keys.just_pressed(KeyCode::Backspace) && !cfg.seed_label.is_empty() {
+            cfg.seed_label.pop();
+        } else {
+            let map_key = [
+                (KeyCode::Digit0, '0'),
+                (KeyCode::Digit1, '1'),
+                (KeyCode::Digit2, '2'),
+                (KeyCode::Digit3, '3'),
+                (KeyCode::Digit4, '4'),
+                (KeyCode::Digit5, '5'),
+                (KeyCode::Digit6, '6'),
+                (KeyCode::Digit7, '7'),
+                (KeyCode::Digit8, '8'),
+                (KeyCode::Digit9, '9'),
+                (KeyCode::Minus, '-'),
+                (KeyCode::KeyA, 'A'),
+                (KeyCode::KeyB, 'B'),
+                (KeyCode::KeyC, 'C'),
+                (KeyCode::KeyD, 'D'),
+                (KeyCode::KeyE, 'E'),
+                (KeyCode::KeyF, 'F'),
+                (KeyCode::KeyG, 'G'),
+                (KeyCode::KeyH, 'H'),
+                (KeyCode::KeyI, 'I'),
+                (KeyCode::KeyJ, 'J'),
+                (KeyCode::KeyK, 'K'),
+                (KeyCode::KeyL, 'L'),
+                (KeyCode::KeyN, 'N'),
+                (KeyCode::KeyO, 'O'),
+                (KeyCode::KeyP, 'P'),
+                (KeyCode::KeyR, 'R'),
+                (KeyCode::KeyS, 'S'),
+                (KeyCode::KeyT, 'T'),
+                (KeyCode::KeyU, 'U'),
+                (KeyCode::KeyV, 'V'),
+                (KeyCode::KeyW, 'W'),
+                (KeyCode::KeyX, 'X'),
+                (KeyCode::KeyY, 'Y'),
+                (KeyCode::KeyZ, 'Z'),
+            ];
+            for (kc, ch) in map_key {
+                if keys.just_pressed(kc) && cfg.seed_label.len() < 16 {
+                    cfg.seed_label.push(ch);
+                }
+            }
+        }
+        cfg.seed = hash_seed_str(&cfg.seed_label);
+    }
+
+    if let Ok(mut t) = seed_q.single_mut() {
+        let shown = if cfg.seed_label.is_empty() {
+            "_"
+        } else {
+            cfg.seed_label.as_str()
+        };
+        t.0 = format!("SEED [TYPE TO EDIT]: {} ({:#X})", shown, cfg.seed & 0xFFFF);
+    }
+    if let Ok(mut m) = mode_q.single_mut() {
+        m.0 = if cfg.use_procgen {
+            "MODE [M]: SECTOR CAMPAIGN (4 SECTORS + BOSS)".to_owned()
+        } else {
+            "MODE [M]: SANDBOX ARENA".to_owned()
+        };
     }
 }
 
@@ -346,9 +455,11 @@ fn setup_hud_ui(mut commands: Commands, session: Res<RunSession>) {
                     ));
                 });
 
-                // Seed & Sector badge
+                // Seed, Sector badge, & Minimap panel
                 top.spawn((
                     Node {
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::FlexEnd,
                         padding: UiRect::axes(Val::Px(12.0), Val::Px(8.0)),
                         border: UiRect::all(Val::Px(1.5)),
                         border_radius: BorderRadius::all(Val::Px(4.0)),
@@ -362,9 +473,34 @@ fn setup_hud_ui(mut commands: Commands, session: Res<RunSession>) {
                     meta.spawn((
                         HudLabel::Seed,
                         Text::new(format!("SEC {} // {}", session.sector, session.seed_label)),
-                        TextFont::from_font_size(FontSize::Px(13.0)),
+                        TextFont::from_font_size(FontSize::Px(12.5)),
                         TextColor(Palette::TEXT_MUTED),
                     ));
+                    meta.spawn((
+                        Node {
+                            flex_direction: FlexDirection::Row,
+                            column_gap: Val::Px(3.0),
+                            margin: UiRect::top(Val::Px(5.0)),
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|mm| {
+                        for idx in 0..9 {
+                            mm.spawn((
+                                MinimapCell(idx),
+                                Node {
+                                    width: Val::Px(12.0),
+                                    height: Val::Px(12.0),
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    border_radius: BorderRadius::all(Val::Px(2.0)),
+                                    ..default()
+                                },
+                                BackgroundColor(Color::NONE),
+                                BorderColor::all(Color::NONE),
+                            ));
+                        }
+                    });
                 });
             });
 
@@ -535,6 +671,7 @@ struct HudStateRead<'w, 's> {
         'w,
         's,
         (
+            &'static Transform,
             &'static Health,
             &'static DashState,
             Option<&'static WeaponLoadout>,
@@ -546,17 +683,32 @@ struct HudStateRead<'w, 's> {
     breach: Res<'w, BreachState>,
     chains: Res<'w, ChainTracker>,
     session: Res<'w, RunSession>,
+    facility: Res<'w, GeneratedFacility>,
     trauma: Res<'w, CameraTrauma>,
     save: ResMut<'w, SaveData>,
     chain_events: MessageReader<'w, 's, ChainReactionEvent>,
     banner: ResMut<'w, HudBannerState>,
+    shops: Query<'w, 's, (&'static Transform, &'static ShopTerminal)>,
+    repairs: Query<'w, 's, (&'static Transform, &'static RepairStation)>,
+    gates: Query<'w, 's, &'static Transform, With<SectorGateNode>>,
+    extracts: Query<'w, 's, &'static Transform, With<ExtractionNode>>,
 }
 
 #[derive(SystemParam)]
 struct HudWidgetQueries<'w, 's> {
     bars: Query<'w, 's, (&'static HudBar, &'static mut Node)>,
     labels: Query<'w, 's, (&'static HudLabel, &'static mut Text)>,
-    dmg_border: Query<'w, 's, &'static mut BorderColor, With<DamageVignette>>,
+    minimap: Query<
+        'w,
+        's,
+        (
+            &'static MinimapCell,
+            &'static mut BackgroundColor,
+            &'static mut BorderColor,
+        ),
+    >,
+    dmg_border:
+        Query<'w, 's, &'static mut BorderColor, (With<DamageVignette>, Without<MinimapCell>)>,
     breach_root: Query<'w, 's, &'static mut Visibility, With<BreachOverlayRoot>>,
 }
 
@@ -582,8 +734,54 @@ fn sync_hud_ui(mut state: HudStateRead, mut widgets: HudWidgetQueries) {
     let mut dash_str = String::new();
     let mut weapon_str = String::new();
     let mut charge_pct = 0.0f32;
+    let mut compass_suffix = String::new();
+    let mut interact_tip = String::new();
 
-    if let Ok((hp, dash, loadout)) = state.player_q.single() {
+    if let Ok((p_tf, hp, dash, loadout)) = state.player_q.single() {
+        let p_pos = p_tf.translation.truncate();
+        if let Some(target_pos) = state.session.objective_world_pos {
+            let d = target_pos - p_pos;
+            if d.length() > 36.0 {
+                let dir_label = if d.y.abs() > d.x.abs() * 1.4 {
+                    if d.y > 0.0 { "N" } else { "S" }
+                } else if d.x.abs() > d.y.abs() * 1.4 {
+                    if d.x > 0.0 { "E" } else { "W" }
+                } else if d.y > 0.0 && d.x > 0.0 {
+                    "NE"
+                } else if d.y > 0.0 {
+                    "NW"
+                } else if d.x > 0.0 {
+                    "SE"
+                } else {
+                    "SW"
+                };
+                compass_suffix = format!(" [{dir_label} {:.0}px]", d.length());
+            }
+        }
+        for (stf, shop) in &state.shops {
+            if shop.uses_left > 0 && p_pos.distance(stf.translation.truncate()) <= 64.0 {
+                interact_tip = "[E] TERMINAL: BUY MODULE (20 FRAG) / MEDKIT (12 FRAG)".to_owned();
+            }
+        }
+        for (rtf, st) in &state.repairs {
+            if !st.used && p_pos.distance(rtf.translation.truncate()) <= 64.0 {
+                interact_tip = "[E] MEDBAY: RESTORE +40 INTEGRITY & +50 ENERGY".to_owned();
+            }
+        }
+        for gtf in &state.gates {
+            if p_pos.distance(gtf.translation.truncate()) <= 72.0 {
+                interact_tip = if state.session.has_breach_key {
+                    "[E] UNLOCK SECTOR GATE".to_owned()
+                } else {
+                    "GATE SEALED - BREACH KEY NEEDED (ELITE / RELAY PUZZLE)".to_owned()
+                };
+            }
+        }
+        for etf in &state.extracts {
+            if p_pos.distance(etf.translation.truncate()) <= 68.0 {
+                interact_tip = "[E] UPLINK EXTRACTION (BANK 100% FRAGMENTS)".to_owned();
+            }
+        }
         hp_pct = (hp.current / hp.max.max(1.0) * 100.0).clamp(0.0, 100.0);
         hp_str = format!("INTEGRITY {:.0} / {:.0}", hp.current.ceil(), hp.max);
         let breach_cd = if state.breach.lockout_remaining > 0.0 {
@@ -720,14 +918,18 @@ fn sync_hud_ui(mut state: HudStateRead, mut widgets: HudWidgetQueries) {
             }
             HudLabel::Weapon if !weapon_str.is_empty() => text.0 = weapon_str.clone(),
             HudLabel::Dash if !dash_str.is_empty() => text.0 = dash_str.clone(),
-            HudLabel::Objective => text.0 = state.session.objective_text.clone(),
+            HudLabel::Objective => {
+                text.0 = format!("{}{compass_suffix}", state.session.objective_text);
+            }
             HudLabel::Seed => {
+                let key_str = if state.session.has_breach_key {
+                    "KEY:YES"
+                } else {
+                    "KEY:NO"
+                };
                 text.0 = format!(
-                    "SEC {} // {} // KILLS {} // HACKS {}",
-                    state.session.sector,
-                    state.session.seed_label,
-                    state.session.kills,
-                    state.session.hacks_performed
+                    "SEC {} // {} // FRAG {} // {key_str}",
+                    state.session.sector, state.session.seed_label, state.session.fragments_earned,
                 );
             }
             HudLabel::Chain => {
@@ -738,12 +940,16 @@ fn sync_hud_ui(mut state: HudStateRead, mut widgets: HudWidgetQueries) {
                 }
             }
             HudLabel::BreachStatus => {
-                text.0 = state
-                    .breach
-                    .status_banner
-                    .as_ref()
-                    .map(|(msg, _)| msg.clone())
-                    .unwrap_or_default();
+                if !interact_tip.is_empty() {
+                    text.0 = interact_tip.clone();
+                } else {
+                    text.0 = state
+                        .breach
+                        .status_banner
+                        .as_ref()
+                        .map(|(msg, _)| msg.clone())
+                        .unwrap_or_default();
+                }
             }
             HudLabel::Tutorial => {
                 if !state.save.tutorial_flags.breach_hint_seen && state.session.sector == 1 {
@@ -755,6 +961,35 @@ fn sync_hud_ui(mut state: HudStateRead, mut widgets: HudWidgetQueries) {
             HudLabel::BreachTitle if state.breach.active => text.0 = breach_title_str.clone(),
             HudLabel::BreachOptions if state.breach.active => text.0 = breach_opts_str.clone(),
             _ => {}
+        }
+    }
+
+    if let Some(sec) = state.facility.current_sector() {
+        for (cell, mut bg, mut border) in &mut widgets.minimap {
+            if let Some(r) = sec.rooms.get(cell.0) {
+                let is_cur = cell.0 == state.facility.current_room_id;
+                bg.0 = if is_cur {
+                    Palette::CYAN
+                } else if r.visited && r.cleared {
+                    Palette::SUCCESS
+                } else if r.visited {
+                    Palette::VIOLET
+                } else if r.room_type == RoomType::Elite {
+                    Palette::ORANGE
+                } else if r.room_type == RoomType::SectorGate {
+                    Palette::MAGENTA
+                } else {
+                    Color::srgba(0.18, 0.22, 0.30, 0.7)
+                };
+                *border = BorderColor::all(if is_cur {
+                    Color::WHITE
+                } else {
+                    Palette::WALL_EDGE
+                });
+            } else {
+                bg.0 = Color::NONE;
+                *border = BorderColor::all(Color::NONE);
+            }
         }
     }
 
@@ -914,7 +1149,154 @@ fn update_button_hover_styles(mut buttons: Query<HoverButtonTuple, With<UiButton
     }
 }
 
-/// UI plugin handling menus, HUD, Breach overlay, pause, and death screens.
+fn setup_upgrade_select_ui(
+    mut commands: Commands,
+    offer: Res<UpgradeOfferState>,
+    applied: Res<AppliedUpgrades>,
+    session: Res<RunSession>,
+) {
+    commands
+        .spawn((
+            UpgradeOverlayRoot,
+            Node {
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+            BackgroundColor(Color::srgba(0.018, 0.024, 0.042, 0.90)),
+            DespawnOnExit(GameState::UpgradeSelect),
+        ))
+        .with_children(|root| {
+            root.spawn((
+                Text::new("SELECT BREACH MODULE"),
+                TextFont::from_font_size(FontSize::Px(32.0)),
+                TextColor(Palette::CYAN),
+                Node {
+                    margin: UiRect::bottom(Val::Px(6.0)),
+                    ..default()
+                },
+            ));
+            root.spawn((
+                Text::new(format!(
+                    "FRAGMENTS: {}  |  PRESS [1-3] OR CLICK CARD  |  [R] REROLL ({} FRAG)",
+                    session.fragments_earned, offer.reroll_cost
+                )),
+                TextFont::from_font_size(FontSize::Px(14.0)),
+                TextColor(Palette::TEXT_MUTED),
+                Node {
+                    margin: UiRect::bottom(Val::Px(22.0)),
+                    ..default()
+                },
+            ));
+
+            root.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                column_gap: Val::Px(18.0),
+                margin: UiRect::bottom(Val::Px(20.0)),
+                ..default()
+            })
+            .with_children(|row| {
+                for (idx, &id) in offer.choices.iter().enumerate() {
+                    let def = UpgradeDef::get(id);
+                    let accent = match def.rarity {
+                        Rarity::Common => Palette::CYAN,
+                        Rarity::Uncommon => Palette::VIOLET,
+                        Rarity::Rare => Palette::ORANGE,
+                        Rarity::Cursed => Palette::MAGENTA,
+                    };
+                    let cur_stack = applied.stacks(id);
+                    let card_label = format!(
+                        "[{}] {} ({})\n{} | STACK {} -> {}\n{}",
+                        idx + 1,
+                        def.name,
+                        def.rarity.label(),
+                        def.category.label(),
+                        cur_stack,
+                        cur_stack + 1,
+                        def.description
+                    );
+                    let mut btn = row.spawn((
+                        UiButton,
+                        Hovered::default(),
+                        ButtonStyle {
+                            normal_bg: Palette::BG_PANEL,
+                            hover_bg: Color::srgb(0.09, 0.12, 0.20),
+                            normal_border: accent,
+                            hover_border: Color::WHITE,
+                        },
+                        Node {
+                            width: Val::Px(300.0),
+                            height: Val::Px(170.0),
+                            padding: UiRect::all(Val::Px(14.0)),
+                            border: UiRect::all(Val::Px(2.0)),
+                            border_radius: BorderRadius::all(Val::Px(6.0)),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::FlexStart,
+                            ..default()
+                        },
+                        BackgroundColor(Palette::BG_PANEL),
+                        BorderColor::all(accent),
+                    ));
+                    btn.with_children(|inner| {
+                        inner.spawn((
+                            Text::new(card_label),
+                            TextFont::from_font_size(FontSize::Px(14.0)),
+                            TextColor(Palette::TEXT_PRIMARY),
+                        ));
+                    });
+                    let card_ent = btn.id();
+                    row.commands().entity(card_ent).observe(
+                        move |_: On<Activate>, mut w: MessageWriter<UpgradeChosenEvent>| {
+                            w.write(UpgradeChosenEvent { id });
+                        },
+                    );
+                }
+            });
+
+            let reroll_btn = spawn_styled_button(
+                root,
+                &format!("REROLL OFFER [R] ({} FRAG)", offer.reroll_cost),
+                Palette::ORANGE,
+                280.0,
+            );
+            root.commands().entity(reroll_btn).observe(
+                |_: On<Activate>, mut w: MessageWriter<RerollUpgradeRequest>| {
+                    w.write(RerollUpgradeRequest);
+                },
+            );
+        });
+}
+
+fn handle_upgrade_select_keys(
+    keys: Option<Res<ButtonInput<KeyCode>>>,
+    offer: Res<UpgradeOfferState>,
+    mut chosen: MessageWriter<UpgradeChosenEvent>,
+    mut reroll: MessageWriter<RerollUpgradeRequest>,
+) {
+    let Some(keys) = keys else {
+        return;
+    };
+    if keys.just_pressed(KeyCode::Digit1)
+        && let Some(&id) = offer.choices.first()
+    {
+        chosen.write(UpgradeChosenEvent { id });
+    } else if keys.just_pressed(KeyCode::Digit2)
+        && let Some(&id) = offer.choices.get(1)
+    {
+        chosen.write(UpgradeChosenEvent { id });
+    } else if keys.just_pressed(KeyCode::Digit3)
+        && let Some(&id) = offer.choices.get(2)
+    {
+        chosen.write(UpgradeChosenEvent { id });
+    } else if keys.just_pressed(KeyCode::KeyR) {
+        reroll.write(RerollUpgradeRequest);
+    }
+}
+
+/// UI plugin handling menus, HUD, Breach overlay, Upgrades, pause, and death screens.
 pub struct GameUiPlugin;
 
 impl Plugin for GameUiPlugin {
@@ -924,11 +1306,13 @@ impl Plugin for GameUiPlugin {
             .add_systems(OnEnter(GameState::Menu), setup_menu_ui)
             .add_systems(OnEnter(ActiveRun), setup_hud_ui)
             .add_systems(OnEnter(GameState::Paused), setup_pause_ui)
+            .add_systems(OnEnter(GameState::UpgradeSelect), setup_upgrade_select_ui)
             .add_systems(OnEnter(GameState::GameOver), setup_gameover_ui)
             .add_systems(
                 Update,
                 (
                     handle_menu_keys.run_if(in_state(GameState::Menu)),
+                    handle_upgrade_select_keys.run_if(in_state(GameState::UpgradeSelect)),
                     sync_hud_ui.run_if(in_state(GameState::Playing)),
                     update_button_hover_styles,
                 )
